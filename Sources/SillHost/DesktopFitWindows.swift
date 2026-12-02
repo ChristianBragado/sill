@@ -69,9 +69,15 @@ struct DesktopFitWindows {
     }
 
     func owner(_ pid: pid_t) -> DesktopFitJournal.Owner? {
-        guard let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleIdentifier,
-              let date = app.launchDate else { return nil }
-        return .init(pid: pid, bundle: bundle, launched: date)
+        guard let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleIdentifier else { return nil }
+        if let date = app.launchDate { return .init(pid: pid, bundle: bundle, launched: date) }
+        // Finder is launched by the system and NSRunningApplication omits its launch
+        // date. The kernel still supplies the start time of that exact process.
+        var info = proc_bsdinfo()
+        let length = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, length) == length, info.pbi_start_tvsec > 0 else { return nil }
+        let start = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000
+        return .init(pid: pid, bundle: bundle, launched: Date(timeIntervalSince1970: start))
     }
 
     private func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
