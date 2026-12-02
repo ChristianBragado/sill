@@ -21,7 +21,12 @@ public struct Viewport: Codable, Hashable {
     /// pipeline when that changes.
     public var fps: Int?
 
-    public init(width: Double, height: Double, scale: Double?, localCursor: Bool? = nil, fps: Int? = nil) {
+    /// The Duo client's choice for Desktop on this connection. Older clients omit this field.
+    public var fitDesktop: Bool?
+
+    public init(width: Double, height: Double, scale: Double?, localCursor: Bool? = nil, fps: Int? = nil,
+                fitDesktop: Bool? = nil) {
+        self.fitDesktop = fitDesktop
         self.width = width; self.height = height; self.scale = scale; self.localCursor = localCursor; self.fps = fps
     }
 }

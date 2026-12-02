@@ -222,17 +222,23 @@ public struct HostSettingsState: Codable, Hashable, Sendable {
     /// device that pairs during its session hears true. Nil from hosts before 2026-10-29, which took
     /// Direct Wireless from any session at home. The connection's own, like `away` and `link`.
     public var sessionPaired: Bool?
+    /// A fork host that understands Viewport.fitDesktop advertises it to this device.
+    public var supportsDesktopFit: Bool?
+    /// The host's explanation when it cannot fit the desktop, or needs the user to take action.
+    public var desktopFitNote: String?
 
     public init(settings: StreamSettings, persistent: Bool, virtualDisplayAvailable: Bool,
                 virtualDisplayNote: String? = nil, softwareEncoder: Bool, stream: RunningStream? = nil,
                 answering: Int? = nil, away: AwayQuality? = nil, link: LinkReport? = nil, audioNote: String? = nil,
-                sessionPaired: Bool? = nil) {
+                sessionPaired: Bool? = nil, supportsDesktopFit: Bool? = nil, desktopFitNote: String? = nil) {
         self.settings = settings; self.persistent = persistent
         self.virtualDisplayAvailable = virtualDisplayAvailable; self.virtualDisplayNote = virtualDisplayNote
         self.softwareEncoder = softwareEncoder; self.stream = stream; self.answering = answering
         self.away = away; self.link = link
         self.audioNote = audioNote
         self.sessionPaired = sessionPaired
+        self.supportsDesktopFit = supportsDesktopFit
+        self.desktopFitNote = desktopFitNote
     }
 }
 

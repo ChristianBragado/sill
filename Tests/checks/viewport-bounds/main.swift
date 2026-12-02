@@ -101,6 +101,15 @@ check(fitTarget(vp(16384, 16384, 0.25)) == CGSize(width: 65536, height: 65536) &
 // MARK: - What JSON carries (Wire.decode is JSONDecoder's)
 
 func decoded(_ json: String) -> Viewport? { try? JSONDecoder().decode(Viewport.self, from: Data(json.utf8)) }
+let legacyViewport = #"{"width":650,"height":430,"scale":1.25}"#
+check(decoded(legacyViewport)?.fitDesktop == nil, "an older client has no desktop-fit choice")
+let legacyObject = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(vp(650, 430, 1.25))) as! [String: Any]
+check(legacyObject["fitDesktop"] == nil, "the old initializer omits the desktop-fit field")
+for fitted in [true, false] {
+    let current = Viewport(width: 650, height: 430, scale: 1.25, localCursor: true, fps: 60, fitDesktop: fitted)
+    check(B.held(current) == current && (try? JSONDecoder().decode(Viewport.self, from: JSONEncoder().encode(current))) == current,
+          "a measured panel retains the explicit desktop fit choice, scale, pointer and rate")
+}
 check(decoded(#"{"width":1e300,"height":1e300,"scale":1}"#).map { $0.width == 1e300 && B.refusal($0) != nil } == true,
       "1e300 decodes, and is refused")
 check(decoded(#"{"width":-1,"height":642}"#).map { $0.width == -1 && B.refusal($0) != nil } == true, "-1 decodes, and is refused")
