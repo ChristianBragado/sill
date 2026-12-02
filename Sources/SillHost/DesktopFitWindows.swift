@@ -1,0 +1,159 @@
+import AppKit
+import ApplicationServices
+import Darwin
+
+/// Read WindowServer's Space membership and exact AX identity. These private bridge
+/// symbols are optional. If macOS removes one, the coordinator can offer normal Desktop.
+@MainActor
+struct DesktopFitWindows {
+    private typealias Connection = @convention(c) () -> UInt32
+    private typealias ManagedSpaces = @convention(c) (UInt32) -> Unmanaged<CFArray>?
+    private typealias WindowSpaces = @convention(c) (UInt32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private typealias WindowID = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private typealias Token = @convention(c) (AXUIElement) -> Unmanaged<CFData>?
+    private typealias Decode = @convention(c) (CFData) -> Unmanaged<AXUIElement>?
+
+    private static func symbol<T>(_ name: String, _ type: T.Type) -> T? {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: T.self) }
+    }
+    private let connection = symbol("CGSMainConnectionID", Connection.self)
+    private let managed = symbol("CGSCopyManagedDisplaySpaces", ManagedSpaces.self)
+    private let spaces = symbol("CGSCopySpacesForWindows", WindowSpaces.self)
+    private let number = symbol("_AXUIElementGetWindow", WindowID.self)
+    private let encode = symbol("_AXUIElementRemoteTokenCreate", Token.self)
+    private let decode = symbol("_AXUIElementCreateWithRemoteToken", Decode.self)
+
+    var available: Bool { connection != nil && managed != nil && spaces != nil && number != nil && encode != nil && decode != nil }
+
+    func activeSpace(_ display: String) -> UInt64? {
+        guard let connection, let rows = managed?(connection())?.takeRetainedValue() as? [[String: Any]],
+              let row = rows.first(where: { ($0["Display Identifier"] as? String) == display }),
+              let current = row["Current Space"] as? [String: Any], current["type"] as? Int == 0 else { return nil }
+        return current["ManagedSpaceID"] as? UInt64
+    }
+
+    /// A sticky window belongs to several Spaces. Moving it would disturb the others.
+    func belongs(_ id: CGWindowID, to space: UInt64) -> Bool {
+        guard let connection, let ids = spaces?(connection(), 0x7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [UInt64] else { return false }
+        return ids == [space]
+    }
+
+    static func uuid(_ id: CGDirectDisplayID) -> String? {
+        CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+    }
+
+    static var physical: [CGDirectDisplayID] {
+        WindowCatalog.activeDisplayIDs().filter { CGDisplayVendorNumber($0) != VirtualStage.vendorID }
+    }
+
+    static var laptop: CGDirectDisplayID? {
+        let ids = physical
+        return ids.first(where: { CGDisplayIsBuiltin($0) != 0 }) ?? (ids.contains(CGMainDisplayID()) ? CGMainDisplayID() : ids.first)
+    }
+
+    func windowID(of element: AXUIElement) -> CGWindowID? {
+        var id: CGWindowID = 0
+        return number?(element, &id) == .success && id != 0 ? id : nil
+    }
+
+    func token(of element: AXUIElement) -> Data? {
+        encode?(element)?.takeRetainedValue() as Data?
+    }
+
+    func element(_ data: Data, id: CGWindowID, owner: DesktopFitJournal.Owner) -> AXUIElement? {
+        guard !data.isEmpty, let el = decode?(data as CFData)?.takeRetainedValue() else { return nil }
+        AXUIElementSetMessagingTimeout(el, 0.35)
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(el, &pid) == .success, pid == owner.pid, windowID(of: el) == id else { return nil }
+        return el
+    }
+
+    func owner(_ pid: pid_t) -> DesktopFitJournal.Owner? {
+        guard let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleIdentifier,
+              let date = app.launchDate else { return nil }
+        return .init(pid: pid, bundle: bundle, launched: date)
+    }
+
+    private func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, name as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    func focus() -> DesktopFitJournal.Focus? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let owner = owner(pid) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.35)
+        if let value = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() {
+            let el = value as! AXUIElement
+            if let id = windowID(of: el), let data = token(of: el) {
+                return .init(owner: owner, windowID: id, token: data)
+            }
+        }
+        return .init(owner: owner, windowID: nil, token: nil)
+    }
+
+    func restoreFocus(_ saved: DesktopFitJournal.Focus, listed: [CGWindowID: Row]) -> Bool {
+        guard owner(saved.owner.pid) == saved.owner, let app = NSRunningApplication(processIdentifier: saved.owner.pid) else { return true }
+        var target: AXUIElement?
+        if let id = saved.windowID, let data = saved.token, let row = listed[id], row.pid == saved.owner.pid {
+            // Never activate a window that has moved into another Space, nor its replacement.
+            guard row.onScreen else { return true }
+            if let live = exactElement(id, pid: row.pid) {
+                guard token(of: live) == data else { return true }
+                target = live
+            } else { return false }
+        }
+        let current = focus()
+        if current?.owner == saved.owner, target == nil || current?.token == saved.token { return true }
+        if let target { _ = WindowSizer.raise(target); WindowSizer.makeKey(target) }
+        _ = app.activate(options: [])
+        return false // activation is asynchronous; the next recovery pass verifies focus
+    }
+
+    struct Row {
+        let id: CGWindowID
+        let pid: pid_t
+        let frame: CGRect
+        let onScreen: Bool
+    }
+
+    func rows(onScreenOnly: Bool) -> [Row]? {
+        let options: CGWindowListOption = onScreenOnly ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionAll, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return list.compactMap { info in
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+                  info[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), !frame.isEmpty else { return nil }
+            return Row(id: id, pid: pid, frame: frame, onScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false)
+        }
+    }
+
+    /// Find the *exact* window, even if two TextEdit documents have the same title and frame.
+    func exactElement(_ id: CGWindowID, pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.35)
+        guard let list = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        return list.first { el in
+            AXUIElementSetMessagingTimeout(el, 0.35)
+            return windowID(of: el) == id
+        }
+    }
+
+    func supported(_ el: AXUIElement) -> Bool {
+        guard attribute(el, kAXRoleAttribute) as? String == kAXWindowRole,
+              let kind = attribute(el, kAXSubroleAttribute) as? String,
+              [kAXStandardWindowSubrole, kAXDialogSubrole, kAXSystemDialogSubrole].contains(kind),
+              (attribute(el, kAXMinimizedAttribute) as? Bool) != true, !WindowSizer.isFullScreen(el) else { return false }
+        var movable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(el, kAXPositionAttribute as CFString, &movable) == .success && movable.boolValue
+    }
+
+    func eligibleApp(_ pid: pid_t) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
+              let bundle = app.bundleIdentifier else { return false }
+        return bundle != "com.apple.ScreenContinuity" && app.localizedName != "iPhone Mirroring"
+    }
+}

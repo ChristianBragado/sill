@@ -1,0 +1,117 @@
+import Darwin
+import Foundation
+import CoreGraphics
+
+struct DesktopFitJournal: Codable {
+    struct Owner: Codable, Equatable {
+        var pid: pid_t
+        var bundle: String
+        var launched: Date
+    }
+
+    /// AX's opaque remote token identifies this particular accessibility element for its
+    /// lifetime. A title can change while typing and a window number can be reused.
+    struct Window: Codable {
+        var owner: Owner
+        var id: CGWindowID
+        var token: Data
+        var frame: CGRect
+        var display: String
+        var displayBounds: CGRect
+    }
+
+    struct Focus: Codable {
+        var owner: Owner
+        var windowID: CGWindowID?
+        var token: Data?
+    }
+
+    var version = 1
+    var session: UUID
+    var source: String
+    var space: UInt64
+    var focus: Focus?
+    var windows: [Window]
+}
+
+/// Atomic replacement makes a partial write invisible. The advisory lock also excludes
+/// a second host process. A crash releases the lock and leaves the journal for the next host.
+final class DesktopFitStore {
+    let directory: URL
+    var file: URL { directory.appendingPathComponent("recovery.json") }
+    private var lockFD: Int32 = -1
+
+    init(directory: URL = URL.applicationSupportDirectory.appending(path: "Sill Duo/Desktop Fit", directoryHint: .isDirectory)) {
+        self.directory = directory
+    }
+
+    func lock() throws {
+        guard lockFD < 0 else { return }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let fd = open(directory.appendingPathComponent("owner.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let error = POSIXError(.init(rawValue: errno) ?? .EIO)
+            close(fd)
+            throw error
+        }
+        lockFD = fd
+    }
+
+    func unlock() {
+        if lockFD >= 0 { close(lockFD); lockFD = -1 }
+    }
+
+    deinit { unlock() }
+
+    func read() throws -> DesktopFitJournal? {
+        do {
+            let journal = try JSONDecoder().decode(DesktopFitJournal.self, from: Data(contentsOf: file))
+            guard journal.version == 1 else { throw CocoaError(.fileReadUnknown) }
+            return journal
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
+    func write(_ journal: DesktopFitJournal) throws {
+        precondition(lockFD >= 0)
+        let temp = directory.appendingPathComponent(UUID().uuidString)
+        let data = try JSONEncoder().encode(journal)
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close(); try? FileManager.default.removeItem(at: temp) }
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+        guard rename(temp.path, file.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
+    func clear() throws {
+        precondition(lockFD >= 0)
+        try FileManager.default.removeItem(at: file)
+    }
+}
+
+enum DesktopFitGeometry {
+    /// Preserve the viewport aspect when CoreGraphics' display limits apply. Desktop fit
+    /// requests the actual readable size even below the single-window stage's envelope.
+    static func size(_ panel: CGSize) -> CGSize? {
+        guard panel.width.isFinite, panel.height.isFinite, panel.width > 0, panel.height > 0 else { return nil }
+        let minimum = max(320 / panel.width, 240 / panel.height)
+        let maximum = min(4096 / panel.width, 4096 / panel.height)
+        guard minimum.isFinite, maximum.isFinite, minimum <= maximum else { return nil }
+        let factor = min(max(1, minimum), maximum)
+        return CGSize(width: (panel.width * factor).rounded(), height: (panel.height * factor).rounded())
+    }
+
+    static func fit(_ frame: CGRect, from source: CGRect, into area: CGRect) -> CGRect {
+        let size = CGSize(width: min(frame.width, area.width), height: min(frame.height, area.height))
+        func map(_ offset: CGFloat, _ oldRoom: CGFloat, _ newRoom: CGFloat) -> CGFloat {
+            guard oldRoom > 0 else { return 0 }
+            return (min(1, max(0, offset / oldRoom)) * newRoom).rounded()
+        }
+        return CGRect(x: area.minX + map(frame.minX - source.minX, source.width - frame.width, area.width - size.width),
+                      y: area.minY + map(frame.minY - source.minY, source.height - frame.height, area.height - size.height),
+                      width: size.width, height: size.height)
+    }
+}
