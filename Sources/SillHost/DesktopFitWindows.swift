@@ -148,11 +148,17 @@ struct DesktopFitWindows {
         }
     }
 
-    func supported(_ el: AXUIElement) -> Bool {
+    func supported(_ el: AXUIElement, frame: CGRect) -> Bool {
         guard attribute(el, kAXRoleAttribute) as? String == kAXWindowRole,
               let kind = attribute(el, kAXSubroleAttribute) as? String,
               [kAXStandardWindowSubrole, kAXDialogSubrole, kAXSystemDialogSubrole].contains(kind),
               (attribute(el, kAXMinimizedAttribute) as? Bool) != true, !WindowSizer.isFullScreen(el) else { return false }
+        guard frame.width >= 100, frame.height >= 45 else { return false }
+        if kind == kAXStandardWindowSubrole {
+            // macOS presents small title-bar helpers as standard AX windows too.
+            guard frame.width >= 100, frame.height >= 100 else { return false }
+            if (attribute(el, kAXTitleAttribute) as? String)?.lowercased().contains("layerprobe") == true { return false }
+        }
         var movable = DarwinBoolean(false)
         return AXUIElementIsAttributeSettable(el, kAXPositionAttribute as CFString, &movable) == .success && movable.boolValue
     }

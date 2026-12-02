@@ -24,6 +24,7 @@ final class DesktopFitStage {
     var display: VirtualDisplay?
     var capture: SCDisplay?
     var captureSpace: UInt64?
+    var fittedModeSize: CGSize?
     var operation: UUID?
     var preparingSession: UUID?
     var activeSession: UUID?
@@ -48,7 +49,7 @@ final class DesktopFitStage {
         guard mayMakeDisplay?() != false, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), windows.available else {
             throw Failure("Desktop fit needs an unlocked Mac, Accessibility, Screen Recording and window identity support")
         }
-        if activeSession == session, let display, let capture, display.hasRequestedMode,
+        if activeSession == session, let display, let capture, display.currentScale == 2, display.bounds.size == fittedModeSize,
            display.widthPt == Int(size.width), display.heightPt == Int(size.height), Int(display.refreshHz) == refreshHz {
             return capture
         }
@@ -98,9 +99,7 @@ final class DesktopFitStage {
                     self.onLost?()
                 }
             }
-            let online = await d.waitUntilOnline()
-            try check(ticket)
-            guard online else { throw Failure("The fitted display could not use the requested HiDPI size") }
+            try await selectMode(d, ticket: ticket)
             let limit = Date().addingTimeInterval(3)
             var listed: SCDisplay?
             while listed == nil, Date() < limit {
@@ -125,6 +124,7 @@ final class DesktopFitStage {
             if let currentFocus, let currentRows = windows.rows(onScreenOnly: true) {
                 _ = windows.restoreFocus(currentFocus, listed: Dictionary(uniqueKeysWithValues: currentRows.map { ($0.id, $0) }))
             }
+            fittedModeSize = d.bounds.size
             captureSpace = stageSpace
             capture = listed
             activeSession = session
@@ -140,6 +140,38 @@ final class DesktopFitStage {
             }
             throw error
         }
+    }
+
+    /// macOS may list a small HiDPI mode and reject it with illegalArgument.
+    /// Try the closest larger HiDPI mode with the same aspect. Verify CoreGraphics'
+    /// actual logical and backing dimensions before making the first AX move.
+    private func selectMode(_ display: VirtualDisplay, ticket: UUID) async throws {
+        let exact = await display.waitUntilOnline(timeout: 1)
+        try check(ticket)
+        if exact { return }
+        let wanted = CGSize(width: display.widthPt, height: display.heightPt)
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+        let modes = CGDisplayCopyAllDisplayModes(display.displayID, options) as? [CGDisplayMode] ?? []
+        let candidates = modes.filter { mode in
+            let size = CGSize(width: mode.width, height: mode.height)
+            return size.width >= wanted.width && size.height >= wanted.height && size != wanted
+                && abs(size.height - size.width * wanted.height / wanted.width) <= 2
+                && mode.pixelWidth == 2 * mode.width && mode.pixelHeight == 2 * mode.height
+        }.sorted { $0.width < $1.width }
+        for mode in candidates {
+            guard CGDisplaySetDisplayMode(display.displayID, mode, nil) == .success else { continue }
+            let finish = Date().addingTimeInterval(0.5)
+            repeat {
+                try check(ticket)
+                if display.bounds.size == CGSize(width: mode.width, height: mode.height),
+                   display.pixelSize == (mode.pixelWidth, mode.pixelHeight) {
+                    print("Desktop fit: macOS declined \(display.widthPt)×\(display.heightPt) pt @2×; using \(mode.width)×\(mode.height) pt @2×.")
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(30))
+            } while Date() < finish
+        }
+        throw Failure("The fitted display could not use a HiDPI size for this viewport")
     }
 
     private func check(_ ticket: UUID) throws {
@@ -187,7 +219,7 @@ final class DesktopFitStage {
     private func record(_ row: DesktopFitWindows.Row, sourceID: CGDirectDisplayID, space: UInt64, original: CGRect) -> DesktopFitJournal.Window? {
         guard row.onScreen, original.contains(CGPoint(x: row.frame.midX, y: row.frame.midY)),
               windows.eligibleApp(row.pid), windows.belongs(row.id, to: space), let owner = windows.owner(row.pid),
-              let el = windows.exactElement(row.id, pid: row.pid), windows.supported(el),
+              let el = windows.exactElement(row.id, pid: row.pid), windows.supported(el, frame: row.frame),
               let frame = WindowSizer.frame(of: el), !frame.isEmpty, StageRelease.same(row.frame, frame),
               let token = windows.token(of: el), windows.element(token, id: row.id, owner: owner) != nil,
               let display = DesktopFitWindows.uuid(sourceID) else { return nil }

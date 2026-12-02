@@ -32,10 +32,14 @@ extension DesktopFitStage {
                 guard FileManager.default.fileExists(atPath: store.file.path) else { store.unlock(); return true }
                 try store.lock()
                 journal = try store.read()
+                // After a process crash, the window server can still be rearranging
+                // displays. Verify the same settle period used after a clean removal.
+                if journal != nil { removedAt = Date() }
             }
             guard var ledger = journal else { store.unlock(); return true }
             capture = nil
             captureSpace = nil
+            fittedModeSize = nil
             guard mayMakeDisplay?() != false else { return false }
             guard windows.available, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let rows = windows.rows(onScreenOnly: false) else { return false }
             let listed = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
