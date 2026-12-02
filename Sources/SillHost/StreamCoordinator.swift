@@ -658,6 +658,10 @@ package final class StreamCoordinator {
         server.onClientCountChanged = { [weak self] count in
             Task { @MainActor in
                 guard let self else { return }
+                // A replacement connection may already own the desktop before the old socket's
+                // last-client notification reaches the main actor. Use the server's live registry.
+                if count == 0, self.requestedFit != nil,
+                   self.routes.keys.contains(where: { self.server.lastHeard(from: $0) != nil }) { return }
                 let wasEmpty = self.catalog.clientCount == 0
                 // SessionLock looks once a second while someone watches, and at once as the first comes.
                 SessionLock.shared.devices(count)
@@ -3097,6 +3101,8 @@ package final class StreamCoordinator {
     private func catalogPolled() {
         menusPolled()
         if !switching, !shuttingDown, !lockReading.locked, streamShowsFit, let session = fitSession {
+            // A monitor moved or disappeared. Input reads live global bounds, and pointer reports need them too.
+            pointer.setGeometry(pointerGeometry(), fps: fps)
             do {
                 try desktopStage.reconcileNewWindows(session: session.id)
             } catch {
