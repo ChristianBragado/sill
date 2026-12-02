@@ -104,6 +104,10 @@ enum DesktopFitGeometry {
         return CGSize(width: (panel.width * factor).rounded(), height: (panel.height * factor).rounded())
     }
 
+    static func contains(_ frame: CGRect, in area: CGRect) -> Bool {
+        area.insetBy(dx: -2, dy: -2).contains(frame)
+    }
+
     static func fit(_ frame: CGRect, from source: CGRect, into area: CGRect) -> CGRect {
         let size = CGSize(width: min(frame.width, area.width), height: min(frame.height, area.height))
         func map(_ offset: CGFloat, _ oldRoom: CGFloat, _ newRoom: CGFloat) -> CGFloat {

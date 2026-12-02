@@ -40,6 +40,7 @@ extension DesktopFitStage {
             capture = nil
             captureSpace = nil
             fittedModeSize = nil
+            fitChecks.removeAll()
             guard mayMakeDisplay?() != false else { return false }
             guard windows.available, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let rows = windows.rows(onScreenOnly: false) else { return false }
             let listed = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })

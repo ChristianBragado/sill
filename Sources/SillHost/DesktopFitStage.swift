@@ -25,6 +25,12 @@ final class DesktopFitStage {
     var capture: SCDisplay?
     var captureSpace: UInt64?
     var fittedModeSize: CGSize?
+    struct FitCheck {
+        let window: DesktopFitJournal.Window
+        var retried = false
+        var next = Date().addingTimeInterval(0.2)
+    }
+    var fitChecks: [FitCheck] = []
     var operation: UUID?
     var preparingSession: UUID?
     var activeSession: UUID?
@@ -120,7 +126,16 @@ final class DesktopFitStage {
                 }
                 guard let row = visible[entry.id], row.pid == entry.owner.pid, windows.belongs(entry.id, to: space) else { continue }
                 try place(entry, from: sourceBounds, into: usable)
+                fitChecks.append(FitCheck(window: entry))
             }
+            // Finder can accept the first size change, reach the new display and then
+            // settle at a larger width. Verify the complete CG and AX frames there.
+            for delay in [220, 300] where !fitChecks.isEmpty {
+                try await Task.sleep(for: .milliseconds(delay))
+                try check(ticket)
+                try verifyFits(on: d, space: stageSpace, area: usable)
+            }
+            guard fitChecks.isEmpty else { throw Failure("A window could not settle inside the fitted desktop. Use Display.") }
             if let currentFocus, let currentRows = windows.rows(onScreenOnly: true) {
                 _ = windows.restoreFocus(currentFocus, listed: Dictionary(uniqueKeysWithValues: currentRows.map { ($0.id, $0) }))
             }
@@ -186,6 +201,7 @@ final class DesktopFitStage {
         guard let sourceID = DesktopFitWindows.physical.first(where: { DesktopFitWindows.uuid($0) == ledger.source }),
               let stage = DesktopFitWindows.uuid(d.displayID), let stageSpace = captureSpace, windows.activeSpace(stage) == stageSpace,
               let area = VirtualStage.usableArea(of: d.displayID), let rows = windows.rows(onScreenOnly: true) else { return }
+        try verifyFits(on: d, space: stageSpace, area: area)
         let sourceActive = windows.activeSpace(ledger.source) == ledger.space
         let sourceBounds = CGDisplayBounds(sourceID)
         let known = Set(ledger.windows.map(\.id))
@@ -213,7 +229,36 @@ final class DesktopFitStage {
                   windows.belongs(entry.id, to: space) else { continue }
             if onStage, let row = rows.first(where: { $0.id == entry.id }), area.contains(row.frame) { continue }
             try place(entry, from: from, into: area)
+            fitChecks.append(FitCheck(window: entry))
         }
+    }
+
+    /// First read after the cross-display move: retry a clipped window once, using the
+    /// new display's coordinates. Second read: report an explicit Display fallback.
+    /// Polls for windows opened later use the same checks without delaying capture.
+    private func verifyFits(on d: VirtualDisplay, space: UInt64, area: CGRect) throws {
+        guard !fitChecks.isEmpty else { return }
+        guard let key = DesktopFitWindows.uuid(d.displayID), windows.activeSpace(key) == space else {
+            throw Failure("The desktop Space changed while fitting a window. Use Display.")
+        }
+        var remaining: [FitCheck] = []
+        for var item in fitChecks {
+            if Date() < item.next { remaining.append(item); continue }
+            let entry = item.window
+            guard let cg = WindowSizer.liveBounds(of: entry.id), windows.owner(entry.owner.pid) == entry.owner,
+                  let el = windows.element(entry.token, id: entry.id, owner: entry.owner),
+                  let ax = WindowSizer.frame(of: el) else { continue } // closed or replaced
+            if DesktopFitGeometry.contains(cg, in: area), DesktopFitGeometry.contains(ax, in: area) { continue }
+            let name = NSRunningApplication(processIdentifier: entry.owner.pid)?.localizedName ?? entry.owner.bundle
+            guard !item.retried, windows.belongs(entry.id, to: space), !WindowSizer.isFullScreen(el) else {
+                throw Failure("\(name)’s \(Int(ax.width))×\(Int(ax.height)) window could not fit inside \(Int(area.width))×\(Int(area.height)) usable points. Use Display for the full window.")
+            }
+            if !DesktopFitGeometry.contains(ax, in: area) { try place(entry, from: area, into: area) }
+            item.retried = true
+            item.next = Date().addingTimeInterval(0.25)
+            remaining.append(item)
+        }
+        fitChecks = remaining
     }
 
     private func record(_ row: DesktopFitWindows.Row, sourceID: CGDirectDisplayID, space: UInt64, original: CGRect) -> DesktopFitJournal.Window? {
