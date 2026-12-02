@@ -561,6 +561,9 @@ struct StreamScreen: View {
         .onChange(of: keyboardTakers, initial: true) { _, takers in overlay.update(takers: takers) }
         // Rotation animates, and a Mac window resize restarts the stream, so let the size settle.
         .onChange(of: panelSize) { _, _ in sendViewport(after: 0.25) }
+        .onChange(of: client.wantsDesktopFit) { _, enabled in
+            if enabled { sendViewport(after: 0.25) }
+        }
         // Same wait for Aa: cycling from Off to 0.8× passes three sizes nobody wants the Mac to try.
         .onChange(of: textScale) { _, _ in sendViewport(after: 0.25) }
         // Full screen: the interface comes back by itself whenever something needs it (FullScreenPolicy.mustShow).
@@ -601,6 +604,8 @@ struct StreamScreen: View {
         // The session is over: a decision still waiting out its beat must not land in the next
         // session's `client.tourSession`.
         .onDisappear {
+            pendingViewport?.cancel()
+            pendingViewport = nil
             tourWait?.cancel()
             tourWait = nil
             // Shake to Undo back for the rest of the app, should this screen go while hidden.
@@ -670,12 +675,16 @@ struct StreamScreen: View {
     /// panel has been measured, or while disconnected.
     private func sendViewport(after delay: Double = 0) {
         pendingViewport?.cancel()
+        let mark = client.connectedAt
+        // Choosing Fit in book pose moves the video to one page. A concurrent source or route change
+        // must also let that new pane settle before the Mac moves any windows.
+        let delay = client.wantsDesktopFit ? max(delay, 0.25) : delay
         pendingViewport = Task { @MainActor in
             if delay > 0 {
                 try? await Task.sleep(for: .seconds(delay))
                 if Task.isCancelled { return }
             }
-            guard client.connected, panelSize.width > 0, panelSize.height > 0 else { return }
+            guard !Task.isCancelled, sameSession(mark), panelSize.width > 0, panelSize.height > 0 else { return }
             let fps = StreamClient.wantedFPS(remote: client.awayCapsFrameRate)
             #if DEBUG
             print("viewport: \(Self.points(panelSize.width))×\(Self.points(panelSize.height)) pt, scale "
@@ -685,7 +694,7 @@ struct StreamScreen: View {
             client.sendViewport(Viewport(width: Double(panelSize.width),
                                          height: Double(panelSize.height),
                                          scale: textScale,
-                                         fps: fps))
+                                         fps: fps, fitDesktop: client.wantsDesktopFit))
         }
     }
 

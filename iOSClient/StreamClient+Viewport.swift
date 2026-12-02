@@ -20,8 +20,9 @@ extension StreamClient {
     /// connection. Main thread.
     func sendViewport(_ v: Viewport) {
         guard var v = ViewportBounds.held(v) else { return }
-        // Replays after a route change or pointer update must carry this session's current choice.
-        v.fitDesktop = wantsDesktopFit
+        // A replay can release a fit immediately, but only the measured pane can introduce one.
+        // This keeps pointer updates and route handovers from fitting an obsolete full-width pane.
+        v.fitDesktop = wantsDesktopFit && v.fitDesktop == true
         if v.localCursor == nil { v.localCursor = localCursorState.wanted }
         // While the picture shows only in Picture in Picture (#291), a layout iOS makes for its snapshots
         // must not resize the Mac's window or restart its stream: the viewport waits for Sill's window

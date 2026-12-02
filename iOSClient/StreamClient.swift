@@ -456,7 +456,9 @@ final class StreamClient: ObservableObject {
     func setDesktopFit(_ enabled: Bool) {
         guard enabled != wantsDesktopFit else { return }
         wantsDesktopFit = enabled
-        if let viewport = viewportHeld ?? lastViewport { sendViewport(viewport) }
+        // Turning it on waits for StreamScreen to measure the new layout. Turning it off can
+        // release the Mac's windows immediately, even before the next layout pass.
+        if !enabled, let viewport = viewportHeld ?? lastViewport { sendViewport(viewport) }
         if enabled && active != .desktop { select(.desktop) } else { noteAction() }
     }
 
