@@ -117,8 +117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.updater.willQuit()
         let coordinator = model.coordinator
         guard let c = coordinator, c.stagedWindowIsFullScreen else {
-            HostShutdown.releaseForQuit(coordinator: coordinator)
-            return .terminateNow
+            let finished = HostShutdown.releaseForQuit(coordinator: coordinator) { NSApp.reply(toApplicationShouldTerminate: true) }
+            return finished ? .terminateNow : .terminateLater
         }
         print("Quit: taking the streamed window out of full screen first.")
         c.beginLeavingFullScreenForQuit()
@@ -127,8 +127,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 guard c.stagedWindowSettled || Date() >= deadline else { return }
                 timer.invalidate()
-                HostShutdown.releaseForQuit(coordinator: c)
-                NSApp.reply(toApplicationShouldTerminate: true)
+                let reply = { NSApp.reply(toApplicationShouldTerminate: true) }
+                if HostShutdown.releaseForQuit(coordinator: c, didFinish: reply) { reply() }
             }
         }
         RunLoop.main.add(poll, forMode: .common)

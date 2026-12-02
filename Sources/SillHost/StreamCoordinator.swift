@@ -37,6 +37,7 @@ package final class StreamCoordinator {
     private func streamRate(for source: StreamSource, wanted: Int? = nil) -> Int {
         let wanted = wanted ?? effectiveFPS
         guard source == .desktop, !synthetic || catalog.testDisplays != nil else { return wanted }
+        if wantedDesktopFit != nil { return wanted }
         return DesktopDisplays.rate(wanted, refreshHz: catalog.desktopStop?.refreshHz)
     }
     /// The bitrate knob is per 60 fps; a faster stream gets proportionally more so each frame
@@ -103,6 +104,20 @@ package final class StreamCoordinator {
     /// The virtual display needs that loop too: without it the setting is forced off.
     private let appKitLoop: Bool
     let stage: VirtualStage
+    private let desktopStage: DesktopFitStage
+    private typealias FitRequest = DesktopFitRequest<ObjectIdentifier>
+    private var requestedFit: FitRequest?
+    private var settledFit: FitRequest?
+    private var fitSettleTask: Task<Void, Never>?
+    private var desktopPanels: [ObjectIdentifier: Viewport] = [:]
+    private var fitSession: (id: UUID, request: FitRequest)?
+    private var streamShowsFit = false
+    private var fitRecoveryPending = false
+    private var checkedStartupJournal = false
+    private var desktopFitNote: String?
+    private var captureAttempt = UUID()
+    private var stoppedDuringStart = false
+    private var switchingToDesktop = false
     /// What the menu bar app shows. Written here, at the moment things happen; never read back.
     package let status: HostStatus
     /// Set by the signal handler: a select in flight when Ctrl-C lands must not stage anything new.
@@ -464,6 +479,7 @@ package final class StreamCoordinator {
         // Direct Wireless is the listener's: built with it at start, replaced when it changes (adopt).
         server.setPeerToPeer(config.directWireless)
         stage = VirtualStage(sizer: sizer, catalog: catalog)
+        desktopStage = DesktopFitStage(sizer: sizer, catalog: catalog)
         // Sill's own motion is Sill's: the server counts each device's input, the injector notes
         // each post just before it (and a synthetic host posts nothing: the test pattern is not the
         // screen, docs/pointer-visibility-plan.md Q10), the stage its warp home.
@@ -503,6 +519,11 @@ package final class StreamCoordinator {
         injector.lockReading = { gate.reading }
         stage.mayWarp = { gate.reading != .offConsole }       // the cursor is the console's then, never moved from here
         stage.mayMakeDisplay = { !gate.locked }
+        desktopStage.mayMakeDisplay = { !gate.locked }
+        desktopStage.onLost = { [weak self] in
+            guard let self, let session = self.fitSession else { return }
+            self.failDesktopFit(session.id, reason: "macOS removed the fitted display.")
+        }
         SessionLock.shared.onChange = { [weak self] in Task { @MainActor in await self?.lockChanged() } }
         SessionLock.shared.start(testHost: server.isTestHost)
         // The identity's TXT record (its tag, and `p` on a TLS home door) must be in the first
@@ -605,6 +626,7 @@ package final class StreamCoordinator {
                 self.gestureArrivals[id] = nil
                 self.keyframeRequestAt[id] = nil
                 self.viewportRefusedLineAt[id] = nil
+                self.forgetDesktopFit(id, allowHandover: true)
                 self.routes[id] = nil
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
@@ -642,6 +664,10 @@ package final class StreamCoordinator {
                 self.catalog.clientCount = count          // the catalog idles itself at 0
                 // Nobody is watching: stop capturing and encoding. The next client picks afresh.
                 if count == 0 { self.viewport = nil; self.clientFPS = [:]; self.fitScales = [:] }   // the next device starts from scratch
+                if count == 0 {
+                    self.desktopPanels.removeAll()
+                    self.changeDesktopFit(nil)
+                }
                 if count == 0 { self.gestureChords.forget() }                 // and did not open a view it could close
                 // On the software encoder, the hardware is checked only while someone watches.
                 if count == 0 { self.stopRecheck() } else { self.devicesPresent(firstArrived: wasEmpty) }
@@ -685,14 +711,6 @@ package final class StreamCoordinator {
         catalog.onNewIcon = { [weak self] id, png in
             self?.server.broadcast(StreamMessage(kind: .appIcon, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                                  payload: ImageBlob.encodeIcon(bundleID: id, png: png)))
-        }
-        capture.onStopped = { [weak self] error in
-            print("Capture stopped: \(error.localizedDescription)")
-            // A user switch takes this session's displays away before its notifications arrive (0.12 s on
-            // 2026-11-01), and a device asks for the Desktop again the moment nothing streams: the lock is
-            // read again first, so that pick meets the new reading (LockPolicy; the placeholder off console).
-            SessionLock.shared.lookNow(cause: "the capture stopped")
-            Task { @MainActor in await self?.select(.none) }
         }
         // Status for the menu bar app. The server's callbacks hop here from its network queue; the
         // stats tick runs on the main queue, which under the CLI's dispatchMain is drained by a
@@ -866,6 +884,7 @@ package final class StreamCoordinator {
             let hardwareResponds = await Task.detached(priority: .userInitiated) { EncoderProbe.hardwareResponds() }.value
             if !hardwareResponds { enterSoftwareFallback(afterHang: false) }
         }
+        recoverDesktopFitIfNeeded()
         if virtualDisplay { enableVirtualDisplay() }
         catalog.start()
         // The only startup line Direct Wireless adds, and only when it is on: the default path
@@ -1248,11 +1267,13 @@ package final class StreamCoordinator {
             guard let req = Wire.decode(LaunchApp.self, from: message.payload),
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: req.bundleID) else { return }
             gestureChords.forget()              // the app comes forward, which closes a view a gesture opened
-            pendingLaunch = req.bundleID
+            let keepDesktop = streamShowsFit && !switching
+            pendingLaunch = keepDesktop ? nil : req.bundleID
             let config = NSWorkspace.OpenConfiguration()
-            // The launch itself takes no focus on the Mac. Its first window is then picked for the
+            // On a fitted desktop, launch normally and let the stage bring its new windows into reach.
+            // In single-window mode the launch itself takes no focus on the Mac. Its first window is then picked for the
             // device (`windowsChanged`), which in regular mode brings it forward like any pick.
-            config.activates = false
+            config.activates = keepDesktop
             NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
                 if let error { print("Launch failed: \(error.localizedDescription)") }
             }
@@ -1331,6 +1352,7 @@ package final class StreamCoordinator {
             // Aa set to Off by the device that had fitted a window: the windows Sill sized go back to
             // their own frames now, as when they stop streaming, not at the end of the session (#179).
             // Per connection: another device's viewport without a scale ends nobody's fit.
+            receiveDesktopFit(v, from: id)
             let previousScale = fitScales[id]
             fitScales[id] = v.scale
             var restored = false
@@ -1510,6 +1532,11 @@ package final class StreamCoordinator {
     private func lockChanged() async {
         let now = lockReading
         guard lockGate.established else { return }
+        if now.locked {
+            releaseDesktopFit()
+        } else {
+            recoverDesktopFitIfNeeded()
+        }
         let was = lockActedOn, wasView = lockActedView
         let view = lockGate.offConsoleView
         lockActedOn = now
@@ -1572,7 +1599,7 @@ package final class StreamCoordinator {
         // taking the console turns the display into the placeholder, and this session back on it, locked,
         // turns the placeholder into the lock screen.
         // The display only on the main display (DesktopDisplays: `mainOnly`), whatever stop was chosen.
-        if active == .desktop, placeholderStreams != allowed.display, placeholderStreams || desktopOnItsStop { return }
+        if active == .desktop, !streamShowsFit, placeholderStreams != allowed.display, placeholderStreams || desktopOnItsStop { return }
         await select(.desktop)
     }
 
@@ -1624,6 +1651,8 @@ package final class StreamCoordinator {
         if let next = restore.afterUnlock(listed: catalog.infos.map(\.id), active: active, placeholder: placeholderStreams,
                                           devices: catalog.clientCount, reading: lockReading) {
             await select(next)
+        } else {
+            await reconcileDesktopFit()
         }
     }
 
@@ -1710,6 +1739,7 @@ package final class StreamCoordinator {
     /// what the injector maps the client's fractions onto. Nil when nothing is streaming, so
     /// input that arrives between sources is dropped rather than poked at the wrong window.
     private func currentSourceRect() -> CGRect? {
+        if switching && (streamShowsFit || fitSession != nil) { return nil }
         switch active {
         case .none:
             return nil
@@ -1736,7 +1766,11 @@ package final class StreamCoordinator {
     /// The Desktop's rectangle: the stop its capture runs on (DesktopDisplays.landing), else the
     /// catalog's display (a test host's stop under SILL_TEST_DISPLAYS).
     private var desktopFrame: CGRect? {
-        DesktopDisplays.landing(streaming: desktopStreamDisplay, among: catalog.desktopCandidates)
+        if streamShowsFit {
+            guard !lockReading.locked, fitSession != nil else { return nil }
+            return desktopStage.captureRectOnScreen
+        }
+        return DesktopDisplays.landing(streaming: desktopStreamDisplay, among: catalog.desktopCandidates)
             ?? (catalog.testDisplays != nil ? catalog.desktopStop?.frame : catalog.display?.frame)
     }
 
@@ -1775,6 +1809,156 @@ package final class StreamCoordinator {
             guard !synthetic else { return nil }
             if virtualDisplay, stage.isStaged, let onScreen = stage.captureRectOnScreen { return .rect(onScreen) }
             return currentSourceRect().map { .window(id, $0) }
+        }
+    }
+
+    // MARK: Fitting the whole desktop
+
+    private var wantedDesktopFit: FitRequest? {
+        guard !shuttingDown, !lockReading.locked, desktopFitNote == nil, let settledFit,
+              requestedFit?.owner == settledFit.owner, routes[settledFit.owner] != nil else { return nil }
+        return settledFit
+    }
+
+    private var fitSessionIsWanted: Bool {
+        guard let session = fitSession, let wantedDesktopFit else { return false }
+        return session.request.owner == wantedDesktopFit.owner
+    }
+
+    private func receiveDesktopFit(_ panel: Viewport, from device: ObjectIdentifier) {
+        guard !synthetic, appKitLoop, routes[device] != nil, !revoked.contains(device) else { return }
+        desktopPanels[device] = panel
+        let hostOptIn = panel.fitDesktop == nil && UserDefaults.standard.bool(forKey: "duoFitDesktop") && sessionPaired(device)
+        changeDesktopFit(FitRequest.update(requestedFit, from: device, viewport: panel, pairedHostOptIn: hostOptIn))
+    }
+
+    /// Re-read the local switch immediately for already connected stock clients. Fork clients send their own choice.
+    package func desktopFitPreferenceChanged() {
+        if let owner = requestedFit?.owner, let panel = desktopPanels[owner], panel.fitDesktop == nil {
+            receiveDesktopFit(panel, from: owner)
+        }
+        for device in status.snapshot.devices where requestedFit == nil {
+            if let panel = desktopPanels[device.id], panel.fitDesktop == nil { receiveDesktopFit(panel, from: device.id) }
+        }
+    }
+
+    private func forgetDesktopFit(_ device: ObjectIdentifier, allowHandover: Bool = false) {
+        desktopPanels[device] = nil
+        guard requestedFit?.owner == device else { return }
+        changeDesktopFit(nil)
+        // A paired Duo may already have sent its viewport over the replacement Wi-Fi or cable socket.
+        // Restore the old session before taking that viewport. A different spectator never inherits it.
+        guard allowHandover, let fingerprint = routes[device]?.fingerprint, sessionPaired(device) else { return }
+        for (id, panel) in desktopPanels where routes[id]?.fingerprint == fingerprint && requestedFit == nil {
+            receiveDesktopFit(panel, from: id)
+        }
+    }
+
+    private func changeDesktopFit(_ next: FitRequest?) {
+        guard next != requestedFit else { return }
+        fitSettleTask?.cancel()
+        let ownerChanged = requestedFit?.owner != next?.owner
+        requestedFit = next
+        if ownerChanged {
+            settledFit = nil
+            desktopFitNote = nil
+            releaseDesktopFit()
+            publishSettings()
+        }
+        fitSettleTask = Task { @MainActor [weak self] in
+            // Wait for layout and text size to settle. Turning fit off and owner departure take effect immediately.
+            if next != nil { try? await Task.sleep(for: .milliseconds(180)) }
+            guard let self, !Task.isCancelled, self.requestedFit == next else { return }
+            self.settledFit = next
+            await self.reconcileDesktopFit()
+        }
+    }
+
+    private func reconcileDesktopFit() async {
+        guard !switching, !shuttingDown, active == .desktop, catalog.clientCount > 0 else { return }
+        let wanted = wantedDesktopFit
+        guard streamShowsFit != (wanted != nil) || (streamShowsFit && fitSession?.request != wanted) else { return }
+        await select(.desktop)
+    }
+
+    /// Recover a terminated process's journal before opening a new fit. A lock can postpone recovery past launch.
+    private func recoverDesktopFitIfNeeded() {
+        guard !synthetic, appKitLoop, (!checkedStartupJournal || fitRecoveryPending), fitSession == nil, !lockReading.locked else { return }
+        checkedStartupJournal = true
+        fitRecoveryPending = !desktopStage.recover()
+    }
+
+    private func releaseDesktopFit() {
+        guard let session = fitSession else { return }
+        fitSession = nil
+        let released = desktopStage.release(session: session.id)
+        fitRecoveryPending = !released || (!lockReading.locked && !desktopStage.recover())
+        if fitRecoveryPending { print("Desktop fit: window recovery is still pending.") }
+    }
+
+    /// During normal Quit the event loop stays alive until WindowServer verifies the restored windows.
+    /// While locked, their journal survives until the next unlocked launch.
+    var hasDesktopFitToRestore: Bool { fitSession != nil || fitRecoveryPending }
+
+    func desktopFitRestoredForExit() -> Bool {
+        guard fitRecoveryPending, !lockReading.locked else { return true }
+        recoverDesktopFitIfNeeded()
+        return !fitRecoveryPending
+    }
+
+    private func waitForDesktopFitRecovery() async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(6)
+        while fitRecoveryPending, !shuttingDown, !lockReading.locked {
+            recoverDesktopFitIfNeeded()
+            if !fitRecoveryPending || ContinuousClock.now >= deadline { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return !fitRecoveryPending
+    }
+
+    private func failDesktopFit(_ id: UUID, reason: String) {
+        guard let session = fitSession, session.id == id else { return }
+        releaseDesktopFit()
+        if requestedFit?.owner == session.request.owner, !lockReading.locked {
+            desktopFitNote = "Using the existing display. " + reason
+            print("Desktop fit: " + reason)
+            publishSettings()
+        }
+        Task { @MainActor in await self.reconcileDesktopFit() }
+    }
+
+    private func prepareFittedDesktop() async -> SCDisplay? {
+        guard pickArrivedWhileSwitching == nil, let request = wantedDesktopFit else { return nil }
+        // prepare also checks durable recovery before changing anything. Keep the session across resizes.
+        let id = fitSession?.id ?? UUID()
+        fitSession = (id, request)
+        do {
+            let display = try await desktopStage.prepare(session: id, size: request.size, refreshHz: effectiveFPS)
+            guard fitSession?.id == id, fitSessionIsWanted else {
+                if fitSession?.id == id { releaseDesktopFit() }
+                return nil
+            }
+            return display
+        } catch {
+            failDesktopFit(id, reason: error.localizedDescription)
+            return nil
+        }
+    }
+
+    private func captureStopped(_ error: Error, attempt: UUID) {
+        guard !shuttingDown, attempt == captureAttempt else { return }
+        print("Capture stopped: \(error.localizedDescription)")
+        if switching {
+            stoppedDuringStart = true
+            return
+        }
+        if streamShowsFit, let session = fitSession {
+            failDesktopFit(session.id, reason: "Capture on the fitted display stopped.")
+        } else {
+            Task { @MainActor in
+                guard self.captureAttempt == attempt else { return }
+                await self.select(.none)
+            }
         }
     }
 
@@ -1879,6 +2063,10 @@ package final class StreamCoordinator {
     private func handlePick(_ source: StreamSource) async {
         if switching {
             if let r = restartOf, source != r { pickArrivedWhileSwitching = source }
+            if switchingToDesktop, requestedFit != nil, source != .desktop {
+                pickArrivedWhileSwitching = source
+                releaseDesktopFit()
+            }
             return
         }
         await select(source, bringForward: true)
@@ -1909,10 +2097,14 @@ package final class StreamCoordinator {
         case .stay: return
         }
         switching = true
+        captureAttempt = UUID()  // a stop reported by the replaced capture cannot end its successor
+        stoppedDuringStart = false
+        switchingToDesktop = source == .desktop
         if source != active { missingPolls = 0 }    // a window's looks off the list are its own
         restartOf = (source == active && source != .none) ? source : nil
         defer {
             switching = false
+            switchingToDesktop = false
             restartOf = nil
             var pick = pickArrivedWhileSwitching
             pickArrivedWhileSwitching = nil
@@ -1944,7 +2136,15 @@ package final class StreamCoordinator {
             if pendingConfig != nil || (awayWanted != awayRunning && flipWait == nil) { Task { @MainActor in await self.applyPending() } }
             // A stream that did not start (its window gone, capture refused): nothing streams, so
             // the links have nothing to be judged at, and a window sized for it goes back.
-            if active == .none { judgeLinks(nil); restoreFits(keeping: nil) }
+            if active == .none {
+                releaseDesktopFit()
+                streamShowsFit = false
+                judgeLinks(nil); restoreFits(keeping: nil)
+            } else if stoppedDuringStart {
+                captureStopped(CancellationError(), attempt: captureAttempt)
+            } else if active == .desktop {
+                Task { @MainActor in await self.reconcileDesktopFit() }
+            }
             // Locked while this switch was under way, and what started is a picture of the Mac (a window,
             // the display): the placeholder now (LockPolicy). The gate withheld its frames meanwhile.
             // The off-console view: the placeholder that started meanwhile gives way to this session's picture.
@@ -1988,6 +2188,19 @@ package final class StreamCoordinator {
         // New settings take effect here, between pipelines, before the rate, the scale and the
         // stage are worked out for the next one.
         var leftStage = false
+        if let session = fitSession, source != .desktop || wantedDesktopFit?.owner != session.request.owner {
+            releaseDesktopFit()
+        }
+        // An old desktop repair must finish before a new window stage records or changes the same windows.
+        if case .window = source, fitRecoveryPending || streamShowsFit {
+            if await waitForDesktopFitRecovery() {
+                await catalog.refreshWindows()
+            } else {
+                desktopFitNote = "Using the existing display while macOS finishes restoring the windows."
+                publishSettings()
+                source = .desktop
+            }
+        }
         // The virtual display turned off (from the Mac or a device) sends a staged window home, and
         // it comes forward the way a pick does in regular mode (Q3). Decided here, from the value
         // this commit takes, not by the caller: any select can take that change, a restart
@@ -2193,14 +2406,22 @@ package final class StreamCoordinator {
                 picture = .display
             } else {
                 // The display as the newest look has it, read after every await (`desktopCapture`).
-                guard let plan = await desktopCapture() else { active = .none; broadcastList(); return }
+                let fitted = await prepareFittedDesktop()
+                guard !shuttingDown else { active = .none; return }
+                var plan = await desktopCapture(on: fitted)
+                if fitted != nil && !fitSessionIsWanted {
+                    releaseDesktopFit()
+                    plan = await desktopCapture()
+                }
+                guard let plan else { active = .none; broadcastList(); return }
                 if let line = CatalogLook.desktopLine(was: lookBefore.display, now: plan.displayID, age: lookBefore.age) { print(line) }
                 filter = plan.filter
                 displayScale = plan.displayScale
                 width = plan.width; height = plan.height
-                describe = "the whole desktop\(useSoftwareEncoder ? " (software encoder)" : "")"
-                title = "Whole Desktop"; kind = .desktop
-                picture = .display
+                let isFit = fitted?.displayID == plan.displayID && fitSession != nil
+                describe = (isFit ? "the fitted Duo desktop" : "the whole desktop") + (useSoftwareEncoder ? " (software encoder)" : "")
+                title = isFit ? "Fitted Duo Desktop" : "Whole Desktop"; kind = .desktop
+                picture = isFit ? .fittedDesktop : .display
                 // The stop's own refresh rate, now that its display is known (a look during the awaits can
                 // have moved the Desktop to a stop of another rate): judged at the rate it runs.
                 let rate = DesktopDisplays.rate(effectiveFPS, refreshHz: catalog.desktopCandidates.first { $0.id == plan.displayID }?.refreshHz)
@@ -2214,7 +2435,8 @@ package final class StreamCoordinator {
         // Locked while this switch was under way (the gate set during its awaits): no frame of a window
         // goes out (`lockedMidSwitch`), and the display gives way to the placeholder (LockPolicy).
         if case .window = source, !lockAllowed.windows { await lockedMidSwitch(source); return }
-        if picture == .display, !lockAllowed.display {
+        if (picture == .display || picture == .fittedDesktop), !lockAllowed.display {
+            releaseDesktopFit()
             filter = nil; displayScale = nil
             (width, height) = placeholderSize()
             picture = .placeholder
@@ -2253,7 +2475,11 @@ package final class StreamCoordinator {
                 active = .none
             } else if source == .desktop {
                 // One more try, from a new look at the displays, with one line (CatalogLook.retryLine).
-                await startDesktopAgain(after: error, describe: describe, title: title, kind: kind,
+                if picture == .fittedDesktop, let session = fitSession {
+                    failDesktopFit(session.id, reason: "Screen capture could not start on the fitted display.")
+                }
+                await startDesktopAgain(after: error, describe: picture == .fittedDesktop ? "the whole desktop" : describe,
+                                        title: picture == .fittedDesktop ? "Whole Desktop" : title, kind: kind,
                                         testPattern: (width: width, height: height))
             } else {
                 print("Could not start streaming \(describe): \(error)")
@@ -2271,13 +2497,13 @@ package final class StreamCoordinator {
     /// mid-switch, so a second quick tap never skips a stop. A step whose stop does not stream goes back to
     /// the choice before it. A test host steps through its SILL_TEST_DISPLAYS and never moves the pointer.
     private func nextDesktopDisplay(askedBy who: String) async {
-        guard active == .desktop, !switching else { return }
+        guard active == .desktop, !switching, !streamShowsFit else { return }
         // A fresh look at the displays before every step, whatever the last one's age: a display that went since (the
         // stage's, removed as the Desktop came back: "display 1 of 3" with two screens, 2026-11-12) is no stop.
         if !synthetic { await catalog.refreshWindows() }
         let previous = catalog.desktopDisplayUUID
         // Locked during that look (LockPolicy refused kind 47 only as it was read on arrival): no step.
-        guard active == .desktop, !switching, !shuttingDown, !lockReading.locked,
+        guard active == .desktop, !switching, !shuttingDown, !lockReading.locked, !streamShowsFit,
               let next = catalog.chooseNextDesktopDisplay() else { return }
         let candidates = catalog.desktopCandidates
         let name = Self.displayName(next)
@@ -2320,7 +2546,7 @@ package final class StreamCoordinator {
     /// unplugged or back, the main display changed, this Mac locked or unlocked: `mainOnly`): restart it
     /// there. Not the placeholder, which captures no display; not mid-switch, whose own end decides.
     private func followDesktopStop() async {
-        guard active == .desktop, !switching, !shuttingDown, !placeholderStreams,
+        guard active == .desktop, !switching, !shuttingDown, !placeholderStreams, !streamShowsFit,
               synthetic ? catalog.testDisplays != nil : true,
               let streams = desktopStreamDisplay, streams != catalog.desktopDisplayID else { return }
         await select(.desktop)
@@ -2344,12 +2570,12 @@ package final class StreamCoordinator {
     /// function's own await, so a look that landed meanwhile is the one used: on 2026-10-28 the filter
     /// was built on a display read before an await, which the look that landed during it had replaced
     /// (CatalogLook). Nil when the catalog has no display, or the host is quitting.
-    private func desktopCapture() async -> (filter: SCContentFilter, displayID: UInt32, displayScale: CGFloat?, width: Int, height: Int)? {
+    private func desktopCapture(on fitted: SCDisplay? = nil) async -> (filter: SCContentFilter, displayID: UInt32, displayScale: CGFloat?, width: Int, height: Int)? {
         // Locked, or another user on the screen, the Desktop is the main display (DesktopDisplays): its lock
         // screen, whatever stop a device chose, which comes back after the unlock. Read now, ahead of the
         // lock's own change (`lockChanged`), so no other display's lock screen is ever built on.
         catalog.mainOnly = lockReading.locked
-        guard catalog.display != nil else { return nil }
+        guard fitted != nil || catalog.display != nil else { return nil }
         // Sill's own windows (Settings, Log, the pairing window with its code) never go out
         // in a Desktop stream. Fixed here at pipeline start: a running SCStream is never
         // reconfigured, so a host that can show a pairing code (remote access) looks for
@@ -2361,10 +2587,11 @@ package final class StreamCoordinator {
             resolved = await catalog.resolveOwnApplication()
             guard !shuttingDown else { return nil }
         }
-        guard let d = catalog.display else { return nil }
+        guard let d = fitted ?? catalog.display else { return nil }
         let own = catalog.ownApplication ?? resolved      // the newest look's, read with its display
         let displayFilter = own.map { SCContentFilter(display: d, excludingApplications: [$0], exceptingWindows: []) }
             ?? SCContentFilter(display: d, excludingWindows: [])
+        if fitted != nil, #available(macOS 14.2, *) { displayFilter.includeMenuBar = true }
         // At most the display's own scale: ScreenCaptureKit scales a display up to fill a larger
         // buffer (5120×2880 for a 1x 2560×1440 display: four times the pixels to encode).
         let scale = Self.displayScale(of: displayFilter)
@@ -2390,6 +2617,8 @@ package final class StreamCoordinator {
                 return
             }
             plan = (next.filter, next.displayID, next.displayScale, next.width, next.height)
+            fps = DesktopDisplays.rate(effectiveFPS, refreshHz: catalog.desktopStop?.refreshHz)
+            judgeLinks(LinkJudge.Quality(bitrate: bitrate, fps: fps, captureScale: Double(captureScale)))
         }
         // Locked during those awaits (LockPolicy): the placeholder, never the display.
         let locked = !lockAllowed.display
@@ -2443,27 +2672,38 @@ package final class StreamCoordinator {
             throw NSError(domain: "CoreGraphicsErrorDomain", code: 1003,
                           userInfo: [NSLocalizedDescriptionKey: "Start stream failed (TEST ONLY: SILL_TEST_DESKTOP_FAIL)"])
         }
+        stoppedDuringStart = false
         if picture == .placeholder {
             // A locked Mac: a black still, no ScreenCaptureKit, nothing of the Mac (StillCapture).
             stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
             stillCapture.start(width: width, height: height)
         } else if let filter {
             capture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
+            let attempt = UUID()
+            captureAttempt = attempt
             try await capture.start(filter: filter, width: width, height: height, fps: fps, showsCursor: false, sourceRect: sourceRect,
-                                    scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale))
+                                    scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale)) { [weak self] error in
+                self?.captureStopped(error, attempt: attempt)
+            }
+            let staleFit = picture == .fittedDesktop && (!fitSessionIsWanted || pickArrivedWhileSwitching != nil)
+            if stoppedDuringStart || shuttingDown || staleFit {
+                await capture.stop()
+                throw CancellationError()
+            }
         } else {
             syntheticCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
             syntheticCapture.start(width: width, height: height, fps: fps)
         }
         encoder = enc
         placeholderStreams = picture == .placeholder
+        streamShowsFit = picture == .fittedDesktop
         active = source
         streamDisplayScale = displayScale
         injector.displayScale = displayScale
         print("Streaming \(describe) at \(width)×\(height), \(fps) fps, \(streamBitrate / 1_000_000) Mbps")
         status.update {
             $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: fps,
-                                                  mbps: streamBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
+                                                  mbps: streamBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil || streamShowsFit,
                                                   softwareEncoder: useSoftwareEncoder)
         }
         // Frames can reach the encoder while `capture.start` is still awaiting, so its watchdog
@@ -2576,6 +2816,7 @@ package final class StreamCoordinator {
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
         // A menu choice or fetch of it still waiting for its turn is neither made nor read.
+        forgetDesktopFit(id)
         menus.clientRevoked(id)
         // TEST ONLY (SILL_TEST_INPUT_LOG, a synthetic host): where its input stops landing, so a test
         // reads what was posted for it after this line.
@@ -2855,6 +3096,13 @@ package final class StreamCoordinator {
     /// before a fit landed can still give at its old value; a resize is `windowsChanged`'s.
     private func catalogPolled() {
         menusPolled()
+        if !switching, !shuttingDown, !lockReading.locked, streamShowsFit, let session = fitSession {
+            do {
+                try desktopStage.reconcileNewWindows(session: session.id)
+            } catch {
+                failDesktopFit(session.id, reason: error.localizedDescription)
+            }
+        }
         guard !switching, !shuttingDown, case .window(let id) = active, !(virtualDisplay && stage.isStaged),
               let w = catalog.window(id: id), capturePixelScale(of: w) != streamPixelScale else { return }
         Task { @MainActor in
@@ -3103,6 +3351,8 @@ package final class StreamCoordinator {
         injector.releaseAll()
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
         shuttingDown = true
+        fitSettleTask?.cancel()
+        releaseDesktopFit()
         audio.shutdown()   // "Audio stopped: Sill is quitting."
         restoreFits(keeping: nil)
         stage.release()
@@ -3586,7 +3836,7 @@ package final class StreamCoordinator {
         // steps with kind 47, and VoiceOver names the stop. None from a synthetic host, whose Desktop is the
         // test pattern, but under SILL_TEST_DISPLAYS; none while locked or off console (LockPolicy.list).
         let stops = catalog.desktopCandidates
-        if !synthetic || catalog.testDisplays != nil, stops.count > 1 {
+        if !streamShowsFit, (!synthetic || catalog.testDisplays != nil), stops.count > 1 {
             list.desktopDisplays = stops.count
             list.desktopDisplay = DesktopDisplays.number(of: catalog.desktopDisplayID, in: stops)
             list.desktopDisplayNames = stops.map { SafeText.label($0.name ?? "", limit: 64) }
@@ -3694,7 +3944,9 @@ package final class StreamCoordinator {
                                  away: away,
                                  link: link,
                                  audioNote: t.sendAudio ? s.audio?.note : nil,
-                                 sessionPaired: sessionPaired(id))
+                                 sessionPaired: sessionPaired(id),
+                                 supportsDesktopFit: appKitLoop && !synthetic,
+                                 desktopFitNote: desktopFitNote)
     }
 
     /// Whether connection `id`'s key is on this Mac's trust list now, as the status snapshot lists it

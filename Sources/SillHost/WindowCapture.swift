@@ -5,11 +5,11 @@ import CoreMedia
 /// Runs one ScreenCaptureKit stream (a window or a display) and hands out 420f pixel buffers.
 /// The coordinator stops and restarts it whenever the client picks a different source.
 final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
-    private var stream: SCStream?
+    @MainActor private var stream: SCStream?
     private let queue = DispatchQueue(label: "sill.capture", qos: .userInteractive)
     var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
-    /// The stream ended on its own (window closed, permission revoked). Called on an SCK thread.
-    var onStopped: ((Error) -> Void)?
+    /// The stream ended on its own (window closed, permission revoked). Delivered on the main actor for the current stream.
+    @MainActor private var onStopped: (@MainActor (Error) -> Void)?
 
     /// `showsCursor`: draw the Mac cursor into the frames. The host passes false: the client draws
     /// the pointer itself (with the Mac's current shape, sent separately), so the video never
@@ -28,8 +28,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// window asked a pixel larger than it is, an odd side rounded up to even, is drawn 1:1 at the
     /// buffer's top-left with one black column or row past it (`CaptureScale.windowPixels`).
     /// `scaleWords` end the line ("capturing at 1x, the display's own (2x asked)").
-    func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
-               scaleWords: String? = nil) async throws {
+    @MainActor func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
+               scaleWords: String? = nil, onStopped: @escaping @MainActor (Error) -> Void) async throws {
         let config = SCStreamConfiguration()
         config.width = width
         config.height = height
@@ -49,11 +49,12 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         // Register before starting: a stop error that arrives during start must not be swallowed
         // by the identity check in didStopWithError.
         self.stream = stream
+        self.onStopped = onStopped
         framesSeen = 0
         do {
             try await stream.startCapture()
         } catch {
-            if self.stream === stream { self.stream = nil }
+            if self.stream === stream { self.stream = nil; self.onStopped = nil }
             throw error
         }
         let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
@@ -66,9 +67,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// a temporary alive.
     private static let black = CGColor(gray: 0, alpha: 1)
 
-    func stop() async {
+    @MainActor func stop() async {
         guard let stream else { return }
         self.stream = nil
+        onStopped = nil
         try? await stream.stopCapture()
         // stopCapture returning does not mean the sample-handler queue has drained. Wait for it,
         // so no late frame reaches the next encoder at the old size.
@@ -91,10 +93,17 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        let current = stream === self.stream
-        print("Capture stream stopped (\(current ? "current" : "replaced")): \(error) — \((error as NSError).userInfo)")
-        guard current else { return }   // a stream we already replaced
-        self.stream = nil
-        onStopped?(error)
+        // A user switch can stop capture before the console-change notification arrives.
+        // Ask the gate on its own queue immediately, even if the main actor is still handling the old stream.
+        SessionLock.shared.lookNow(cause: "the capture stopped")
+        Task { @MainActor in
+            let current = stream === self.stream
+            print("Capture stream stopped (\(current ? "current" : "replaced")): \(error) — \((error as NSError).userInfo)")
+            guard current else { return }
+            self.stream = nil
+            let stopped = self.onStopped
+            self.onStopped = nil
+            stopped?(error)
+        }
     }
 }

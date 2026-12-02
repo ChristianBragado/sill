@@ -42,29 +42,61 @@ package enum HostShutdown {
     /// The app's Quit: the same window-home and display-gone as a signal, once, with the same
     /// watchdog, but no exit: the caller returns to AppKit, which ends the process (exit code 0).
     @MainActor
-    package static func releaseForQuit(coordinator: StreamCoordinator?) {
-        guard !began else { return }
+    @discardableResult
+    package static func releaseForQuit(coordinator: StreamCoordinator?, didFinish: @escaping @MainActor () -> Void) -> Bool {
+        guard !began else { return true }
         began = true
         print("Shutting down: putting the window back and removing the virtual display.")
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-            print("Shutdown timed out; exiting anyway.")
-            exit(0)
-        }
-        coordinator?.shutdownForExit()
+        return release(coordinator: coordinator, code: 0, didFinish: didFinish)
     }
 
-    static func begin(code: Int32, coordinator: () -> StreamCoordinator?) {
-        if began { exit(code) }   // a second Ctrl-C leaves at once
-        began = true
-        print("Shutting down: putting the window back and removing the virtual display.")
-        // Off the main queue, so a stuck AX call cannot hold the exit hostage; atexit then
-        // restores from the snapshot instead.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+    /// Return immediately on the stock path. A fitted desktop needs WindowServer to commit its
+    /// restored frames after display removal. AppKit continues processing events during that wait.
+    @MainActor
+    private static func release(coordinator: StreamCoordinator?, code: Int32, didFinish: @escaping @MainActor () -> Void) -> Bool {
+        let fitted = coordinator?.hasDesktopFitToRestore == true
+        DispatchQueue.global().asyncAfter(deadline: .now() + (fitted ? 10 : 3)) {
             print("Shutdown timed out; exiting anyway.")
             exit(code)
         }
-        MainActor.assumeIsolated { coordinator()?.shutdownForExit() }
-        exit(code)
+        coordinator?.shutdownForExit()
+        guard fitted, let coordinator, !coordinator.desktopFitRestoredForExit() else { return true }
+        let observer = DesktopQuitObserver(coordinator: coordinator, didFinish: didFinish)
+        let poll = Timer(timeInterval: 0.1, target: observer, selector: #selector(DesktopQuitObserver.poll(_:)), userInfo: nil, repeats: true)
+        RunLoop.main.add(poll, forMode: .common)
+        return false
+    }
+
+    /// AppKit uses a modal run loop while it waits for the termination reply. A common-mode timer
+    /// continues to run there. The timer retains its target until verification or the deadline.
+    @MainActor
+    private final class DesktopQuitObserver: NSObject {
+        let coordinator: StreamCoordinator
+        let didFinish: @MainActor () -> Void
+        let deadline = Date().addingTimeInterval(7)
+
+        init(coordinator: StreamCoordinator, didFinish: @escaping @MainActor () -> Void) {
+            self.coordinator = coordinator
+            self.didFinish = didFinish
+        }
+
+        @objc func poll(_ timer: Timer) {
+            let restored = coordinator.desktopFitRestoredForExit()
+            guard restored || Date() >= deadline else { return }
+            if !restored { print("Desktop fit recovery will resume when the host starts again.") }
+            timer.invalidate()
+            didFinish()
+        }
+    }
+
+    static func begin(code: Int32, coordinator: () -> StreamCoordinator?) {
+        if began { exit(code) }
+        began = true
+        print("Shutting down: putting the window back and removing the virtual display.")
+        let finished = MainActor.assumeIsolated {
+            release(coordinator: coordinator(), code: code) { exit(code) }
+        }
+        if finished { exit(code) }
     }
 
     /// The CLI's default path (no --virtual-display): a Ctrl-C, `kill` or hangup still ends the

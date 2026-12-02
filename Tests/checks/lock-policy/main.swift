@@ -343,14 +343,14 @@ for rd in readings { for paired in [false, true] {
 
 let gateKinds: [StreamMessageKind] = [.parameterSets, .frame, .windowList, .thumbnail, .appIcon, .appList, .pong, .tick, .cursorShape,
                                       .hostSettings, .macInfo, .goodbye, .macMenu, .macPointer, .clipboard, .audio]
-let pictures: [P.Picture?] = [nil, .placeholder, .display, .window]
+let pictures: [P.Picture?] = [nil, .placeholder, .display, .window, .fittedDesktop]
 for rd in readings { for kind in gateKinds { for picture in pictures {
     let got = P.withheld(kind, picture: picture, reading: rd)
     let want: Bool
     if !rd.locked { want = false } else {
         switch kind {
         // A window's frames always; the display's where the rule does not let it stream (a locked screen does, off console never).
-        case .frame, .parameterSets: want = (picture ?? .window) == .window || (picture == .display && !P.allowed(rd).display)
+        case .frame, .parameterSets: want = (picture ?? .window) == .window || picture == .fittedDesktop || (picture == .display && !P.allowed(rd).display)
         case .thumbnail, .appIcon, .appList, .audio, .clipboard, .cursorShape, .macPointer: want = true
         default: want = false
         }
@@ -671,6 +671,7 @@ for kind in gateKinds { for picture in pictures {
     let a = P.offConsoleViewAllowed
     let want: Bool
     switch kind {
+    case .frame, .parameterSets: want = picture == .fittedDesktop
     case .audio: want = !a.sound
     case .clipboard: want = !a.clipboard
     case .cursorShape, .macPointer: want = !a.pointer
