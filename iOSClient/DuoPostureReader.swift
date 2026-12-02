@@ -205,7 +205,9 @@ extension StreamClient {
     func duoPaneAspect(textScale: Double?) -> CGFloat {
         var window = false
         if case .window = active { window = true }
-        let fitted = window && (textScale != nil || settings.host?.stream?.onVirtualDisplay == true)
+        // While fitting, keep the flat pane independent of any rounded size the encoder returns.
+        let fitted = (active == .desktop && wantsDesktopFit)
+            || (window && (textScale != nil || settings.host?.stream?.onVirtualDisplay == true))
         return DuoPosture.paneAspect(video: videoSize, fitsWindowToPane: fitted)
     }
 }

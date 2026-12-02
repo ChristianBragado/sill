@@ -657,6 +657,7 @@ struct StreamScreen: View {
     /// (LockedMac.viewLine; docs/off-console-plan.md), else the link's.
     private var streamLine: String? {
         if client.lockView { return linkLineAllowed ? LockedMac.viewLine : nil }
+        if client.wantsDesktopFit, client.active == .desktop, linkLineAllowed, let note = client.settings.host?.desktopFitNote { return note }
         return shownLinkLine
     }
     /// The off-console view's line takes three lines at most, the link's two.
@@ -678,7 +679,8 @@ struct StreamScreen: View {
             let fps = StreamClient.wantedFPS(remote: client.awayCapsFrameRate)
             #if DEBUG
             print("viewport: \(Self.points(panelSize.width))×\(Self.points(panelSize.height)) pt, scale "
-                  + (textScale.map { TextScaleControl.label($0) } ?? "off") + ", \(fps) fps")
+                  + (textScale.map { TextScaleControl.label($0) } ?? "off") + ", \(fps) fps"
+                  + (client.wantsDesktopFit ? ", fit desktop" : ""))
             #endif
             client.sendViewport(Viewport(width: Double(panelSize.width),
                                          height: Double(panelSize.height),
@@ -1754,7 +1756,8 @@ struct StreamScreen: View {
                        menusOpened: menusOpened, menusClosed: menusClosed)
                     .transition(chromeTransition)
             }
-            contentArea(bar: bar, screen: screen, hidden: hidden, room: room, preview: preview)
+            let page = client.active == .desktop && client.wantsDesktopFit ? DuoPosture.leadingPage(fold) : nil
+            contentArea(bar: bar, screen: screen, hidden: hidden, room: room, preview: preview, bookPage: page)
         }
     }
 
@@ -1791,16 +1794,18 @@ struct StreamScreen: View {
     /// the bar, by construction (Noah, 2026-11-12: "no bezel gets rendered above or below the controls until
     /// they are fully summoned").
     @ViewBuilder
-    private func contentArea(bar: BarMetrics, screen: CGSize, hidden: Bool, room: CGRect, preview: Bool) -> some View {
+    private func contentArea(bar: BarMetrics, screen: CGSize, hidden: Bool, room: CGRect, preview: Bool, bookPage: CGFloat?) -> some View {
         if preview {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            liveContentArea(bar: bar, screen: screen, hidden: hidden, room: room)
+            liveContentArea(bar: bar, screen: screen, hidden: hidden, room: room, bookPage: bookPage)
         }
     }
 
-    private func liveContentArea(bar: BarMetrics, screen: CGSize, hidden: Bool, room: CGRect) -> some View {
-        ZStack(alignment: .topLeading) {
+    private func liveContentArea(bar: BarMetrics, screen: CGSize, hidden: Bool, room: CGRect, bookPage: CGFloat?) -> some View {
+        // The fitted desktop and its input view share one uninterrupted page in the book pose.
+        let foldInset = bookPage.map { max(0, screen.width - $0) } ?? 0
+        return ZStack(alignment: .topLeading) {
             Color.black
 
             ZStack {
@@ -1835,8 +1840,8 @@ struct StreamScreen: View {
             .tourTarget(.stream)
             // 8 pt all round; full screen, the room (the panel's frame is the room, in this area's space).
             .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, screen.height - room.maxY),
-                                         trailing: max(0, screen.width - room.maxX))
-                            : EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+                                         trailing: max(foldInset, screen.width - room.maxX))
+                            : EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8 + foldInset))
 
             // The dim comes after the overlay on purpose: with the drawer open a tap on the dim
             // closes the drawer instead of clicking the Mac.

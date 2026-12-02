@@ -451,7 +451,7 @@ enum MockCatalog {
                                      directWireless: false, sendAudio: false),
             persistent: true, virtualDisplayAvailable: true, softwareEncoder: false,
             stream: RunningStream(width: 2880, height: 1800, fps: 60, mbps: 15, onVirtualDisplay: false),
-            sessionPaired: true)
+            sessionPaired: true, supportsDesktopFit: true)
         switch c {
         case .cli:
             state.persistent = false
@@ -540,6 +540,18 @@ enum MockCatalog {
                                     suggestedBitrate: suggestion?.bitrate, suggestedCaptureScale: suggestion?.captureScale)
         }
         if client.macInfo != nil { client.macInfoAt = Date().addingTimeInterval(-59) }
+        // The photo harness uses the actual switch action and a matching synthetic host reply.
+        if let fit = UserDefaults.standard.string(forKey: "SillMockDesktopFit") {
+            switch fit {
+            case "on", "failed":
+                client.setDesktopFit(true)
+                state.stream?.onVirtualDisplay = fit == "on"
+                if fit == "failed" { state.desktopFitNote = "Couldn’t fit these windows. Showing the Mac display." }
+            case "unsupported":
+                state.supportsDesktopFit = nil
+            default: break
+            }
+        }
         var ledger = SettingsLedger()
         _ = ledger.receive(state)
         if c == .pending {

@@ -20,6 +20,8 @@ extension StreamClient {
     /// connection. Main thread.
     func sendViewport(_ v: Viewport) {
         guard var v = ViewportBounds.held(v) else { return }
+        // Replays after a route change or pointer update must carry this session's current choice.
+        v.fitDesktop = wantsDesktopFit
         if v.localCursor == nil { v.localCursor = localCursorState.wanted }
         // While the picture shows only in Picture in Picture (#291), a layout iOS makes for its snapshots
         // must not resize the Mac's window or restart its stream: the viewport waits for Sill's window
@@ -63,13 +65,18 @@ extension StreamClient {
     /// can be on while the window streams in place), else by the Mac's Virtual Display setting as this
     /// device knows it. Every bar's Aa asks here.
     var textScaleOffersOff: Bool {
-        TextScale.offersOff(virtualDisplay: settings.displayed?.virtualDisplay, streaming: active,
+        if fittedDesktopStreams { return false }
+        return TextScale.offersOff(virtualDisplay: settings.displayed?.virtualDisplay, streaming: active,
                             onVirtualDisplay: settings.host?.stream?.onVirtualDisplay)
     }
 
     /// Whether Aa can be used now: only while a window streams (`TextScale.selectable`; Noah,
     /// 2026-10-29). Every bar's Aa asks here, and the harness's `-SillScaleOpen`.
-    var textScaleSelectable: Bool { TextScale.selectable(streaming: active) && !lockView }
+    var textScaleSelectable: Bool { (fittedDesktopStreams || TextScale.selectable(streaming: active)) && !lockView }
+
+    var fittedDesktopStreams: Bool {
+        wantsDesktopFit && active == .desktop && settings.host?.stream?.onVirtualDisplay == true
+    }
 
     /// What VoiceOver hears after a dimmed Aa: in the off-console view no window is sized (docs/off-console-plan.md).
     var textScaleUnavailableHint: String { lockView ? LockedMac.viewTextScaleHint : TextScale.unavailableHint }

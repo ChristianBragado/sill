@@ -313,6 +313,19 @@ struct HostSettingsPanel: View {
 
     @ViewBuilder private var middle: some View {
         VStack(alignment: .leading, spacing: 0) {
+            Rows {
+                Toggle("Fit desktop to Duo", isOn: Binding(get: { client.wantsDesktopFit }, set: client.setDesktopFit))
+                    .foregroundStyle(Palette.text)
+                    .disabled(!client.wantsDesktopFit && (client.settings.host?.supportsDesktopFit != true || client.lockView))
+                    .rowFrame()
+            }
+            if client.wantsDesktopFit, let note = client.settings.host?.desktopFitNote {
+                Footnote(text: note, warning: true)
+            } else if let host = client.settings.host, host.supportsDesktopFit != true {
+                Footnote(text: "Requires Sill Duo on the Mac.")
+            } else {
+                Footnote(text: "Move this Space’s windows to a desktop sized for this screen. Turn off to return to the Mac display.")
+            }
             if let state = client.settings.host, let shown = client.settings.displayed {
                 if state.softwareEncoder {
                     // Neither a restart nor a return is promised: hosts before 2026-09-25 keep the

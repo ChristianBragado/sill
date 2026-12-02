@@ -450,6 +450,15 @@ final class StreamClient: ObservableObject {
     /// The last Viewport this session sent, so the local-cursor flag can be re-sent without
     /// re-measuring; nil once the session ends (`forgetViewport`). Main thread.
     var lastViewport: Viewport?
+    /// Chosen for this session. A new connection starts on the Mac's ordinary Desktop.
+    @Published private(set) var wantsDesktopFit = false
+
+    func setDesktopFit(_ enabled: Bool) {
+        guard enabled != wantsDesktopFit else { return }
+        wantsDesktopFit = enabled
+        if let viewport = viewportHeld ?? lastViewport { sendViewport(viewport) }
+        if enabled && active != .desktop { select(.desktop) } else { noteAction() }
+    }
 
     // The Mac's sound (kind 43; docs/audio-plan.md §7.5, StreamClient+Audio.swift, AudioOutput).
     /// This device's mute, the Settings panel's Mute switch (right under Send Audio; off by default): local, remembered
@@ -2460,7 +2469,8 @@ final class StreamClient: ObservableObject {
         // Mac keeps a rate per connection). It is the new connection's first viewport, which the Mac
         // waits for to take the home quality and this device's full rate in one restart. Built here,
         // on the main thread (UIScreen, `lastViewport`).
-        let homeViewport: Data? = kind == .fromRemote
+        // A desktop-fit request can move windows. Wait for the probe to confirm which Mac answered.
+        let homeViewport: Data? = kind == .fromRemote && homeMoveViewport?.fitDesktop != true
             ? homeMoveViewport.map { StreamMessage(kind: .viewport, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                                    payload: Wire.encode($0)).serialized() }
             : nil
@@ -2818,7 +2828,11 @@ final class StreamClient: ObservableObject {
         // home, the home viewport it already sent at `.ready` (the away one's 60 fps would take the
         // new connection's rate down, and StreamScreen's re-send on `remoteRoute` up again: two more
         // restarts); through `sendViewport` it becomes `lastViewport`, and the Mac finds it unchanged.
-        if let v = kind == .fromRemote ? (homeMoveViewport ?? lastViewport) : lastViewport { sendViewport(v) }
+        if var v = lastViewport {
+            // The panel may have rotated or the user may have changed Aa during the dial.
+            if kind == .fromRemote { v.fps = StreamClient.wantedFPS(remote: false) }
+            sendViewport(v)
+        }
         if kind == .fromRemote { homeMoveViewport = nil }
         // The Mac sends its menus only to a connection that asked, and answers a request on the
         // connection it came on, which the session no longer reads: the menus waiting settle, and
@@ -3750,6 +3764,7 @@ final class StreamClient: ObservableObject {
         // After the pointer goes (hiding it re-sends the viewport 200 ms later): nothing of this
         // session's viewport may reach the next connection, which may already be dialling.
         forgetViewport()
+        wantsDesktopFit = false
         cursorShape = nil
         connected = false
         connectedDirectly = false
