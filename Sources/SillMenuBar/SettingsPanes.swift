@@ -511,6 +511,7 @@ private struct StreamingPane: View {
 // MARK: Virtual Display
 
 private struct VirtualDisplayPane: View {
+    @AppStorage("duoFitDesktop") private var fitDesktop = false
     let model: AppModel
     @Bindable var settings: HostSettings
     @State private var retrying = false
@@ -522,6 +523,14 @@ private struct VirtualDisplayPane: View {
                 Toggle("Stream from a virtual display", isOn: $settings.config.virtualDisplay)
             } footer: {
                 Footnote("Sill moves the window you pick onto an invisible display made for your device, so it keeps updating when other windows cover it and text is drawn at your device’s scale. The window leaves this screen while it streams and comes back when you stop streaming or quit Sill.")
+            }
+            Section {
+                Toggle("Fit desktop to Duo", isOn: $fitDesktop)
+                    .onChange(of: fitDesktop) { _, _ in
+                        model.coordinator?.desktopFitPreferenceChanged()
+                    }
+            } footer: {
+                Footnote("Fit this Mac’s desktop when a paired client uses Desktop. A client with its own fit control uses its selection.")
             }
             Section {
                 LabeledContent("Status") {
