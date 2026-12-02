@@ -109,8 +109,10 @@ final class AppUpdater {
         bundle = Bundle.main.bundleURL
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         runningVersion = version.flatMap(Policy.strictVersion)
+        // Only the upstream bundle participates in its signed installer and recovery protocol.
         isApp = bundled && bundle.pathExtension == "app" && runningVersion != nil
-        let available = isApp && Bundle.main.bundleIdentifier == "me.saffer.sill.mac" && !trust.updateKeys.isEmpty
+            && Bundle.main.bundleIdentifier == "me.saffer.sill.mac"
+        let available = isApp && !trust.updateKeys.isEmpty
         self.available = available
         installer = UpdateInstaller(trust: trust, endpoints: .github, userAgent: "Sill/\(version ?? "unknown")")
         nightlyInstaller = UpdateInstaller(trust: trust, endpoints: .nightly, userAgent: "Sill/\(version ?? "unknown")")
