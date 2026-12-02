@@ -9,7 +9,7 @@ import StreamProtocol
 ///     --synthetic                              the Desktop is a test pattern and nothing is
 ///                                              advertised, as with the CLI (test clients connect
 ///                                              to the port in the "Status: Test Pattern Mode" line)
-///     -SillLogFile <path>                      log file instead of ~/Library/Logs/Sill/Sill.log
+///     -SillLogFile <path>                      log file instead of ~/Library/Logs/Sill Duo/Sill.log
 ///     -SillSetAfter '<s> key=value[,key=value][; <s> …]'
 ///                                              change settings s seconds after launch, exactly as
 ///                                              a control would (maxFPS, captureScale, bitrate,
@@ -110,7 +110,7 @@ enum DebugHooks {
         }
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
-        return library.appendingPathComponent("Logs/Sill/Sill.log")
+        return library.appendingPathComponent("Logs/Sill Duo/Sill.log")
     }
 
     /// The timed hooks, which Sill.app itself ignores.

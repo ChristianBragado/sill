@@ -1,9 +1,9 @@
 #!/bin/bash
 # Builds Sill.app, the menu bar Mac host, from this SwiftPM package.
 #
-#   Scripts/make-app.sh                    .build/Sill.app, signed with your Apple Development identity
+#   Scripts/make-app.sh                    .build/Sill Duo.app, signed with your Apple Development identity
 #   SILL_UNIVERSAL=1 Scripts/make-app.sh   …for Apple silicon and Intel Macs (arm64 and x86_64; #62)
-#   Scripts/make-app.sh --install          …then replace /Applications/Sill.app (a running copy quits first)
+#   Scripts/make-app.sh --install          …then replace /Applications/Sill Duo.app (a running copy quits first)
 #   Scripts/make-app.sh --install --open   …and launch it: Noah's one command after any change
 #   SILL_SIGN_IDENTITY='Developer ID Application: … (9B2KKVM937)' Scripts/make-app.sh --release
 #                                          (M6; refused unless HEAD carries the tag v‹version› and
@@ -87,8 +87,8 @@ else
     swift build -c release --product SillMenuBar
     bin="$(swift build -c release --product SillMenuBar --show-bin-path)"
 fi
-app=.build/Sill.app
-stage=.build/Sill.app.partial      # assembled aside, so a failed run never leaves half a bundle
+app=".build/Sill Duo.app"
+stage=".build/Sill Duo.app.partial"      # assembled aside, so a failed run never leaves half a bundle
 rm -rf "$stage"
 mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
 # The executable, with the SDK it was compiled against recorded in it. SwiftPM links without
@@ -334,7 +334,7 @@ echo "Built $app, version $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVers
 echo "  identity keychain: ${keychain_note:-login keychain}"
 codesign -d -r- "$app" 2>&1 | sed -n 's/^# *designated => /  designated requirement: /p; s/^designated => /  designated requirement: /p'
 
-dest="${SILL_INSTALL_DIR:-/Applications}/Sill.app"
+dest="${SILL_INSTALL_DIR:-/Applications}/Sill Duo.app"
 if [ "$install" = 1 ]; then
     # An iPad build of the iOS client installed on this Mac would also be a Sill.app: never replace
     # anything that is not this app.
@@ -348,9 +348,9 @@ if [ "$install" = 1 ]; then
     # Quit a running Sill.app first. SIGTERM goes through HostShutdown, which puts a staged window
     # back. The pattern matches Mac bundles only: the iOS Simulator's Sill.app is flat, and
     # `pkill -x Sill` would kill it too.
-    if pgrep -f 'Sill\.app/Contents/MacOS/Sill' >/dev/null; then
-        pkill -TERM -f 'Sill\.app/Contents/MacOS/Sill' || true
-        for _ in $(seq 1 50); do pgrep -f 'Sill\.app/Contents/MacOS/Sill' >/dev/null || break; sleep 0.1; done
+    if pgrep -f '/Sill Duo\.app/Contents/MacOS/Sill([[:space:]]|$)' >/dev/null; then
+        pkill -TERM -f '/Sill Duo\.app/Contents/MacOS/Sill([[:space:]]|$)' || true
+        for _ in $(seq 1 50); do pgrep -f '/Sill Duo\.app/Contents/MacOS/Sill([[:space:]]|$)' >/dev/null || break; sleep 0.1; done
     fi
     rm -rf "$dest"
     ditto "$app" "$dest"
