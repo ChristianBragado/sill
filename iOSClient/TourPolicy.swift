@@ -620,17 +620,12 @@ enum TourPolicy {
             if features.menus {
                 rows.append(row("filemenu.and.selection", [strong("Menus"), plain(" has the menu bar of the app you’re using on \(mac).")], new: true))
             }
-            // Virtual Display, on by default in Sill for Mac since PR #236 (HostConfig.app), with Aa in it:
-            // the only row that names Aa. Aa sizes a window, never the Desktop (dimmed over it:
-            // TextScale.selectable), and on the virtual display a window is the panel ÷ Aa's scale.
-            // On, it says so; off, where the switch is. Both forms are New: the tour never told of it.
-            let aa = voiceOver ? [plain("; "), strong("Text size"), plain(" then makes its text larger or smaller: swipe up or down on it.")]
-                               : [plain("; "), strong("Aa"), plain(" then sizes its text.")]
-            if features.virtualDisplay {
-                rows.append(row("display", [strong("Virtual Display"), plain(" is on: a window you pick streams from a display of its own on \(mac), so it keeps updating when something covers it")] + aa, new: true))
-            } else {
-                rows.append(row("display", [strong("Virtual Display"), plain(", in Settings, streams a window you pick from a display of its own on \(mac), so it keeps updating when something covers it")] + aa, new: true))
-            }
+            // The Mac setting also applies to older clients that stage a selected window.
+            let display = features.virtualDisplay ? " is on for " : " is off for "
+            let textSize = voiceOver
+                ? [strong("Text size"), plain(" adjusts the selected window’s text. Swipe up or down to change it.")]
+                : [strong("Aa"), plain(" adjusts the selected window’s text size.")]
+            rows.append(row("display", [strong("Virtual Display"), plain(display + mac + ". ")] + textSize, new: true))
             // The Keyboard button is the bar's sideways and a phone's upright; the halves' keyboard
             // is a cap, which the laptop card names. A hardware keyboard's keys go to the Mac without
             // it (HardwareKeyboardPolicy), and with one attached it brings iPadOS's keyboard bar.
