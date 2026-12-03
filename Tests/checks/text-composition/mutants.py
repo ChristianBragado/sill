@@ -10,20 +10,23 @@ INPUT = os.path.join(ROOT, "Sources/StreamProtocol/Input.swift")
 orig = open(SRC).read()
 MUTANTS = [
     # The composition stays on the device until it is committed
-    ("T1 a typed candidate keeps the composition before it (sent twice)", "        return commit(sent + rest)\n", "        return commit(document + rest)\n"),
+    ("T1 a typed candidate keeps the composition before it (sent twice)",
+     "return commit(markedReplacement.map { sentReplacing($0, with: text) } ?? (sent + text))",
+     "return commit(document + text)"),
     ("T2 an empty composition stays one", "guard let text, !text.isEmpty else {", "guard let text else {"),
     ("T3 the input method's caret unclamped", "let location = min(max(selected.location, 0), count)", "let location = max(selected.location, 0)"),
     ("T4 the selection's length unclamped", "length: min(max(selected.length, 0), count - location))", "length: max(selected.length, 0))"),
-    ("T5 unmark drops the composition", "        guard let marked else { return [] }\n        retype = \"\"\n        return commit(sent + marked)",
-     "        guard marked != nil else { return [] }\n        retype = \"\"\n        return commit(sent)"),
+    ("T5 unmark drops the composition", "        return insert(marked)\n", "        return commit(sent)\n"),
     ("T6 a backspace in a composition also reaches the Mac", "            setMarked(text, selected: NSRange(location: text.utf16.count, length: 0))\n            return []",
      "            setMarked(text, selected: NSRange(location: text.utf16.count, length: 0))\n            return [.backspaces(1)]"),
     ("T7 a backspace with nothing remembered never reaches the Mac", "guard !sent.isEmpty else { return [.backspaces(1)] }", "guard !sent.isEmpty else { return [] }"),
-    ("T8 the marked range at the document's start", "marked.map { NSRange(location: sent.utf16.count, length: $0.utf16.count) }",
+    ("T8 the marked range at the document's start", "marked.map { NSRange(location: markedReplacement?.location ?? sent.utf16.count, length: $0.utf16.count) }",
      "marked.map { NSRange(location: 0, length: $0.utf16.count) }"),
-    ("T9 the caret ignores the input method's selection", "return NSRange(location: sent.utf16.count + markedSelection.location, length: markedSelection.length)",
+    ("T9 the caret ignores the input method's selection", "return NSRange(location: markedRange.location + markedSelection.location, length: markedSelection.length)",
      "return NSRange(location: length, length: 0)"),
-    ("T10 the length leaves out the composition", "var length: Int { sent.utf16.count + (marked?.utf16.count ?? 0) }", "var length: Int { sent.utf16.count }"),
+    ("T10 the length leaves out the composition",
+     "var length: Int { sent.utf16.count - (markedReplacement?.length ?? 0) + (marked?.utf16.count ?? 0) }",
+     "var length: Int { sent.utf16.count }"),
     # Corrections
     ("T11 a correction taken before a forget is typed at the end (the PR's clamp: sent twice)",
      "        guard range.location <= length else { return .pastEnd }\n", ""),
@@ -52,11 +55,10 @@ MUTANTS = [
      "        let now = String(utf16CodeUnits: Array(newUnits[from...]), count: newUnits.count - from).unicodeScalars.map(Character.init)\n"),
     ("T26 the first difference one character late", "while common < old.count, common < now.count, old[common] == now[common] { common += 1 }",
      "while common < old.count, common < now.count, old[common] == now[common] { common += 1 }\n        if common < old.count, common < now.count { common += 1 }"),
-    ("T27 a commit keeps the composition", "        marked = nil\n        markedSelection = NSRange(location: 0, length: 0)\n        let from",
-     "        markedSelection = NSRange(location: 0, length: 0)\n        let from"),
+    ("T27 a commit keeps the composition", "        clearMark()\n        let from", "        let from"),
     # Which input moves the Mac's caret
-    ("T28 a right click moves no caret", "return action == .leftDown || action == .rightDown", "return action == .leftDown"),
-    ("T29 a button's up moves the caret", "return action == .leftDown || action == .rightDown", "return action != .move"),
+    ("T28 a right click moves no caret", "return action.isButtonDown", "return action.isButtonDown && action != .rightDown"),
+    ("T29 a button's up moves the caret", "return action.isButtonDown", "return action != .move"),
     ("T30 a key's up moves the caret", "case .key(_, let down, _): return down", "case .key: return true"),
     ("T31 a key moves no caret", "case .key(_, let down, _): return down", "case .key: return false"),
     ("T32 typing moves the caret (nothing is ever revised)", "case .text, .scroll, .scrollGesture: return false",
@@ -139,7 +141,7 @@ MUTANTS = [
     ("T46 every edit starts a new document", "        sent = new\n        fence", "        sent = new\n        generation += 1\n        fence"),
     # What the text system selects, for its next edit
     ("S1 text typed over a selection is added after it (Korean's syllables twice)",
-     "        if marked == nil, let selection {\n            let new = sentReplacing(selection, with: text)\n"
+     "        if let selection {\n            let new = sentReplacing(selection, with: text)\n"
      "            guard keepsFinal(new) else { self.selection = nil; return [] }\n            return commit(new)\n        }\n", ""),
     ("S2 a backspace over a selection deletes one character", "        if let selection { return deleteSelection(selection) }\n", ""),
     ("S3 an empty selection kept (typing goes where the caret moved)",
