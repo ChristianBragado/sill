@@ -74,7 +74,6 @@ DUO_SIZES = {"951x669", "669x951", "466x678", "678x466"}
 DUO_POSES = {"closed-upright": "primary", "closed-side": "primary", "flat-portrait": "primary-1",
              "flat-landscape": "primary-1", "laptop": "primary-1", "book": "primary-1"}
 DUO_DEFAULT_POSE = "flat-portrait"
-BUNDLE = "me.saffer.sill"
 FLOOR_GB = 25
 FIRST_BOOT_GB = 3          # a simulator's first boot writes about 2.4 GB of its own
 KEEP_BUILDS = 8
@@ -336,12 +335,13 @@ def set_pose(udid, pose):
 
 def photograph(udid, app, cases, folder, blank):
     os.makedirs(folder, exist_ok=True)
-    run(["xcrun", "simctl", "uninstall", udid, BUNDLE], check=False)     # fresh data for each commit
+    bundle = run(["/usr/libexec/PlistBuddy", "-c", "Print CFBundleIdentifier", os.path.join(app, "Info.plist")]).stdout.strip()
+    run(["xcrun", "simctl", "uninstall", udid, bundle], check=False)     # fresh data for each commit
     run(["xcrun", "simctl", "install", udid, app])
     exe = pixeldiff()
     current = None
     for name, args, wait, pose in cases:
-        run(["xcrun", "simctl", "launch", "--terminate-running-process", udid, BUNDLE, *args])
+        run(["xcrun", "simctl", "launch", "--terminate-running-process", udid, bundle, *args])
         # The app is in front before the Duo folds: closing over the Home Screen puts it to sleep.
         if pose and pose != current:
             set_pose(udid, pose)
@@ -355,7 +355,7 @@ def photograph(udid, app, cases, folder, blank):
             say(f"  {name}: {path}: BLANK (one colour: the app was not on that display, or not drawn yet)")
         else:
             say(f"  {name}: {path}" + (f" ({pose})" if pose else ""))
-    run(["xcrun", "simctl", "terminate", udid, BUNDLE], check=False)
+    run(["xcrun", "simctl", "terminate", udid, bundle], check=False)
 
 
 def pixeldiff():

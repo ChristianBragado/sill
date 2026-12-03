@@ -201,6 +201,7 @@ struct StreamScreen: View {
     @ObservedObject var client: StreamClient
     @State private var drawerOpen = false
     @State private var keyboardShown = false
+    @State private var inputDeck: SharedInputMode?
     /// Modifiers held down by the portrait key row until the next key, character or click uses
     /// them. Lives up here so rotating the iPad does not drop a half-typed shortcut.
     @State private var latched: KeyModifiers = []
@@ -399,7 +400,7 @@ struct StreamScreen: View {
                 // The pointer sprite follows the layout: the trackpad's arrow shows only in the
                 // laptop layout, and a rotation re-renders it at once; the Mac's arrow stays. Full screen
                 // has no trackpad, so none of its arrow either.
-                .onChange(of: DuoLayout.of(geo.size).isPortrait && !hidden, initial: true) { _, portrait in
+                .onChange(of: (DuoLayout.of(geo.size).isPortrait || inputDeck != nil) && !hidden, initial: true) { _, portrait in
                     client.setPointerLayout(portrait: portrait)
                 }
                 // The clipboard's chip on screen or not: its 20 s run only while it is, and VoiceOver
@@ -739,6 +740,7 @@ struct StreamScreen: View {
         Self.launchArgumentsRan = true
         let defaults = UserDefaults.standard
         let live = !client.mockDiscovery
+        if defaults.string(forKey: "SillLayout") != nil, defaults.bool(forKey: "SillSharedKeyboard") { openKeyboard() }
         func after(_ seconds: Double, _ step: @escaping () -> Void) {
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: step)
         }
@@ -1060,6 +1062,7 @@ struct StreamScreen: View {
     }
 
     private func putAwayForOverlay() {
+        inputDeck = nil
         setSettings(false, restoreKeyboard: false)
         withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
         windowMenu = nil
@@ -1233,6 +1236,7 @@ struct StreamScreen: View {
             #endif
             return
         }
+        inputDeck = nil
         keyboardBeforeHide = keyboardWasUp ?? keyboardShown
         if keyboardShown { overlay.toggleKeyboard() }
         chromeSlides = true
@@ -1375,6 +1379,34 @@ struct StreamScreen: View {
     @ViewBuilder
     private func layouts(_ duo: DuoLayout, size: CGSize, posture: DuoPosture, largerKeyboard: CGFloat?, hidden: Bool,
                          room: CGRect, preview: Bool = false) -> some View {
+        if let mode = inputDeck, !hidden, !preview {
+            SharedInputDeck(size: size, fold: posture.info(in: size), client: client,
+                            mode: mode, choose: { inputDeck = $0 },
+                            systemKeyboard: {
+                                overlay.showSystemKeyboardOnJoin = true
+                                inputDeck = nil
+                            }, close: { inputDeck = nil }) {
+                liveContentArea(bar: .compact, screen: size, hidden: false, room: .zero, bookPage: nil)
+            }
+        } else {
+            ordinaryLayout(duo, size: size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden,
+                           room: room, preview: preview)
+        }
+    }
+
+    private func openKeyboard() {
+        if keyboardShown { overlay.toggleKeyboard(); return }
+        closeWindowMenu()
+        scaleOpen = false
+        drawerOpen = false
+        latched = []
+        client.noteAction()
+        inputDeck = .keyboard
+    }
+
+    @ViewBuilder
+    private func ordinaryLayout(_ duo: DuoLayout, size: CGSize, posture: DuoPosture, largerKeyboard: CGFloat?,
+                                hidden: Bool, room: CGRect, preview: Bool) -> some View {
         switch duo {
         case .innerLandscape:
             landscape(bar: .regular, width: size.width, fold: posture.info(in: size), screen: size, hidden: hidden,
@@ -1454,7 +1486,7 @@ struct StreamScreen: View {
         if scaleOpen { return "the Aa ruler was open" }
         // The person's own keyboard: a hardware keyboard's hold is not theirs, so a person with a
         // keyboard attached still gets the tour (HardwareKeyboardPolicy).
-        if keyboardShown { return "the keyboard was up" }
+        if keyboardShown || inputDeck != nil { return "the keyboard was up" }
         if overlayShown { return "the pairing overlay was open" }
         // Full screen: the tour points at the controls, which the person has just put away.
         if chrome != .shown { return "the controls were hidden" }
@@ -1762,7 +1794,7 @@ struct StreamScreen: View {
                        // button: Send Audio and Mute are the Settings panel's switches (Noah, 2026-10-27).
                        menusFit: MacMenuButton.fits(width: width - 2 * bar.padding, buttons: 6, buttonWidth: bar.buttonWidth,
                                                     gap: bar.gap, thumbWidth: bar.thumbWidth),
-                       toggleKeyboard: { overlay.toggleKeyboard() },
+                       toggleKeyboard: openKeyboard,
                        setSettings: { setSettings($0, restoreKeyboard: $1) },
                        menusOpened: menusOpened, menusClosed: menusClosed)
                     .transition(chromeTransition)
@@ -1779,7 +1811,7 @@ struct StreamScreen: View {
         PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
                              keyboardShown: $keyboardShown,
                              textScale: $textScale, scaleOpen: $scaleOpen, windowMenu: $windowMenu,
-                             latched: $latched, overlay: overlay,
+                             latched: $latched, overlay: overlay, openKeyboard: openKeyboard,
                              settingsOpen: settingsOpen,
                              setSettings: { setSettings($0, restoreKeyboard: $1) },
                              menusOpened: menusOpened, menusClosed: menusClosed,

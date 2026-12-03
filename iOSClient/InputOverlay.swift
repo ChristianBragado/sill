@@ -1456,6 +1456,8 @@ private final class PaddedLabel: UILabel {
 /// owns; docs/hardware-keyboard-plan.md §2). One per stream screen, so it outlives a rotation (whose
 /// other layout's input view becomes `view`); a new session's screen makes a new one.
 final class InputOverlayProxy {
+    /// A System Keyboard request made while switching back from the shared surface.
+    var showSystemKeyboardOnJoin = false
     /// The current input view: the one the layout on screen made last. Another's events (a rotation's
     /// old view resigning on its way out) change nothing here.
     weak var view: InputOverlayView?
@@ -1495,6 +1497,10 @@ final class InputOverlayProxy {
         DispatchQueue.main.async { [weak self, weak view] in
             guard let self, let view, view === self.view, view.window != nil else { return }
             self.change("an input view in a window") { $0.joined() }
+            if self.showSystemKeyboardOnJoin {
+                self.showSystemKeyboardOnJoin = false
+                if self.policy.takers.isEmpty { self.setKeyboard(shown: true) }
+            }
         }
     }
 

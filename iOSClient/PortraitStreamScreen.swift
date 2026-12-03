@@ -158,6 +158,7 @@ struct PortraitStreamScreen: View {
     @Binding var windowMenu: UInt32?
     @Binding var latched: KeyModifiers
     let overlay: InputOverlayProxy
+    let openKeyboard: () -> Void
     /// The Settings panel, owned by `StreamScreen` (see its `setSettings`).
     let settingsOpen: Bool
     let setSettings: (_ open: Bool, _ restoreKeyboard: Bool) -> Void
@@ -368,7 +369,7 @@ struct PortraitStreamScreen: View {
     private func rowAlone(_ rect: CGRect) -> some View {
         KeyRow(metrics: metrics.keyboardRow(caps: rect.height), keys: .full, latched: $latched, keyboardShown: keyboardShown,
                send: { client.sendFromKeyRow($0) },
-               toggleKeyboard: { overlay.toggleKeyboard() },
+               toggleKeyboard: openKeyboard,
                showSpotlight: client.active == .desktop)
     }
 
@@ -602,7 +603,7 @@ struct PortraitStreamScreen: View {
                       accessibilityLabel: keyboardShown ? "Hide the keyboard" : "Show the keyboard",
                       action: {
                           setSettings(false, false)
-                          overlay.toggleKeyboard()
+                          openKeyboard()
                       })
                 .opacity(scaleOpen ? 0 : 1)
                 .allowsHitTesting(!scaleOpen)
@@ -701,7 +702,7 @@ struct PortraitStreamScreen: View {
     private func keyRow(_ keys: KeyRow.Keys, hidden: Bool = false) -> some View {
         KeyRow(metrics: metrics, keys: keys, latched: $latched, keyboardShown: keyboardShown,
                send: { client.sendFromKeyRow($0) },
-               toggleKeyboard: { overlay.toggleKeyboard() },
+               toggleKeyboard: openKeyboard,
                showSpotlight: client.active == .desktop, hidden: hidden)
             .tourTarget(.keys)
     }

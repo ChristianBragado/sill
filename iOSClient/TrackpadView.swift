@@ -159,7 +159,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     /// How far the pointer travels for a full swipe across the pad. The client does not know the
     /// Mac's size, so a real trackpad's pt-for-pt acceleration is not available to copy; 1.25
     /// frames per swipe lands close enough to reach any corner in one comfortable stroke.
-    private static let travel: CGFloat = 1.25
+    static let travel: CGFloat = 1.25
 
     // One-finger pointer motion: the tracker, from touch-down.
 
