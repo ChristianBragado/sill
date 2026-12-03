@@ -696,6 +696,56 @@ check(KeyUpCheck.left(command, table: command, posted: command, held: 0) == 0, "
 check(KeyUpCheck.left(command, table: command, posted: 0, held: command) == 0, "the read: command held by a key down")
 check(KeyUpCheck.left(command, table: command | shift, posted: 0, held: 0) == command, "the read: only what the up should have taken out")
 check(KeyUpCheck.left(command | option, table: 0, posted: 0, held: 0) == 0, "the read: the table put back")
+
+do {
+    let departing = Conn(), staying = Conn()
+    let a = ObjectIdentifier(departing), b = ObjectIdentifier(staying)
+    // A cleanup mouse-up was drawn from the pre-release HID state after the correct flags-changed
+    // up. Use the recorded 0x20000000 prefix and the SDK's actual per-side bits in these snapshots.
+    let inheritedOther: UInt64 = 0x2000_0000 | capsLock | fn
+    let modifiers: [(usage: UInt16, flag: UInt64, side: UInt64)] = [
+        (uLCtrl, control, 0x0001), (uRCtrl, control, 0x2000),
+        (uLShift, shift, 0x0002), (uRShift, shift, 0x0004),
+        (uLOpt, option, 0x0020), (uROpt, option, 0x0040),
+        (uLCmd, command, 0x0008), (uRCmd, command, 0x0010),
+    ]
+    for (usage, flag, side) in modifiers {
+        for quits in [false, true] {
+            var keys = KeyStrokes()
+            var diagnosis = KeyUpCheck()
+            let down = keys.key(usage: usage, down: true, modifiers: flag, from: a)![0]
+            _ = diagnosis.posting(down, table: 0, posted: 0)
+            let ups = quits ? keys.releaseAll() : keys.release(a)
+            let cleared = diagnosis.posting(ups[0], table: flag, posted: flag)?.cleared ?? 0
+            let staleMouseUp = inheritedOther | flag
+            check(KeyUpCheck.buttonReleaseFlags(inherited: staleMouseUp, clearing: cleared) == inheritedOther,
+                  "a cleanup mouse-up cannot restore the released modifier for HID usage \(usage), quits: \(quits)")
+            check(KeyUpCheck.buttonReleaseFlags(inherited: staleMouseUp | side, clearing: cleared) == staleMouseUp | side,
+                  "a physical side flag preserves its modifier for HID usage \(usage), quits: \(quits)")
+        }
+    }
+    for (otherUsage, otherFlag) in [(uRShift, shift), (uRCmd, command)] {
+        var keys = KeyStrokes()
+        var diagnosis = KeyUpCheck()
+        let ownDown = keys.key(usage: uLShift, down: true, modifiers: shift, from: a)![0]
+        _ = diagnosis.posting(ownDown, table: 0, posted: 0)
+        let peerDown = keys.key(usage: otherUsage, down: true, modifiers: otherFlag, from: b)![0]
+        _ = diagnosis.posting(peerDown, table: shift, posted: shift)
+        let up = keys.release(a)[0]
+        let cleared = diagnosis.posting(up, table: shift | otherFlag, posted: shift | otherFlag)?.cleared ?? 0
+        check(KeyUpCheck.buttonReleaseFlags(inherited: inheritedOther | shift | otherFlag, clearing: cleared)
+              == inheritedOther | otherFlag, "a cleanup mouse-up preserves the remaining peer's modifier")
+    }
+    var keys = KeyStrokes()
+    var diagnosis = KeyUpCheck()
+    let down = keys.key(usage: uLShift, down: true, modifiers: shift, from: a)![0]
+    _ = diagnosis.posting(down, table: shift, posted: 0)
+    let up = keys.releaseAll()[0]
+    let cleared = diagnosis.posting(up, table: shift, posted: shift)?.cleared ?? 0
+    check(KeyUpCheck.buttonReleaseFlags(inherited: inheritedOther | shift, clearing: cleared) == inheritedOther | shift,
+          "a modifier present before the remote down survives cleanup")
+}
+
 // A gesture's shortcut is checked its own way (#38), not here.
 do {
     var mac = Mac()

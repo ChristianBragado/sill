@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.hidsystem
 import StreamProtocol
 
 // A device's key (kind 8's `.key`: a USB HID usage going down or up, with UIKeyModifierFlags bits) as
@@ -33,9 +34,8 @@ import StreamProtocol
 // quarter of a second later (`KeyUpCheck`). Typed text is InputInjector's: it goes out with no flags,
 // after `text` has let go of the device's modifier keys.
 //
-// Pure: Foundation and StreamProtocol only, checked on its own with swiftc (Tests/checks/key-strokes;
-// its `package` access needs -package-name sill). Nothing here posts anything: InputInjector makes
-// each event from its source and posts it.
+// Checked on its own with swiftc (Tests/checks/key-strokes). This code never queries HID state or
+// posts events. InputInjector supplies state snapshots and posts the resulting events.
 
 /// One keyboard event to post: a virtual key (Carbon's kVK_*) going down or up, carrying these flags
 /// (CGEventFlags bits). A modifier's own key (54 to 62) becomes a flags-changed event: CoreGraphics
@@ -288,6 +288,24 @@ package struct KeyUpCheck: Sendable {
     package static func left(_ cleared: UInt64, table: UInt64, posted: UInt64, held: UInt64) -> UInt64 {
         table & cleared & ~posted & ~held
     }
+
+    /// A cleanup mouse-up created right after the key ups can still inherit their old flags.
+    /// Drop the modifiers those ups cleared. A hardware key can have gone down in the meantime:
+    /// the left/right bits identify those holds, since our posted keys carry only generic flags.
+    package static func buttonReleaseFlags(inherited: UInt64, clearing: UInt64) -> UInt64 {
+        var stale = clearing
+        for (flag, sides) in Self.hardwareModifierMasks where inherited & sides != 0 {
+            stale &= ~flag
+        }
+        return inherited & ~stale
+    }
+
+    private static let hardwareModifierMasks: [(UInt64, UInt64)] = [
+        (KeyStrokes.shift, UInt64(NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK)),
+        (KeyStrokes.control, UInt64(NX_DEVICELCTLKEYMASK | NX_DEVICERCTLKEYMASK)),
+        (KeyStrokes.option, UInt64(NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK)),
+        (KeyStrokes.command, UInt64(NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK)),
+    ]
 
     /// Shift, control, option and command: the modifiers that change a click or a scroll.
     package static let modifiers = KeyStrokes.shift | KeyStrokes.control | KeyStrokes.option | KeyStrokes.command

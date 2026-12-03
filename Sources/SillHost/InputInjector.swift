@@ -212,7 +212,8 @@ final class InputInjector {
 
     /// `device`: whose input it is (nil for the host's own let-go at its end, `releaseAll`); a button's
     /// down makes it the button's owner until its up.
-    private func pointer(_ action: PointerAction, at location: CGPoint, from device: KeyStrokes.Device? = nil) {
+    private func pointer(_ action: PointerAction, at location: CGPoint, from device: KeyStrokes.Device? = nil,
+                         clearingModifiers: UInt64 = 0) {
         let type: CGEventType
         let button: CGMouseButton
         var clicks: Int64 = 1
@@ -240,6 +241,10 @@ final class InputInjector {
 
         guard let event = CGEvent(mouseEventSource: source, mouseType: type,
                                   mouseCursorPosition: location, mouseButton: button) else { return }
+        if clearingModifiers != 0 {
+            let flags = KeyUpCheck.buttonReleaseFlags(inherited: event.flags.rawValue, clearing: clearingModifiers)
+            event.flags = CGEventFlags(rawValue: flags)
+        }
         if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: clicks) }
         // One synthetic "finger": a constant event number keeps a down/drag/up sequence coherent.
         event.setIntegerValueField(.mouseEventNumber, value: 0)
@@ -524,9 +529,12 @@ final class InputInjector {
     /// own keycode makes a flags-changed event), and has each up checked a quarter of a second later
     /// (KeyUpCheck: the table read just before each down, a read that needs no permission). Each is
     /// told to the repeat (KeyRepeat.posted), `device`'s key down with the Mac's settings now: the
-    /// held key repeats, and stops at its up.
-    private func post(_ strokes: [KeyStroke], letGo: Bool = false, by device: KeyStrokes.Device? = nil) {
+    /// held key repeats, and stops at its up. Returns the flags this batch released, so a cleanup
+    /// mouse-up posted immediately afterward cannot restore them from a stale HID snapshot.
+    @discardableResult
+    private func post(_ strokes: [KeyStroke], letGo: Bool = false, by device: KeyStrokes.Device? = nil) -> UInt64 {
         defer { if !strokes.isEmpty { repeatChanged() } }
+        var cleared: UInt64 = 0
         for stroke in strokes {
             repeating.posted(virtualKey: stroke.virtualKey, down: stroke.down, flags: stroke.flags, by: device,
                              at: Self.clock(), timing: stroke.down ? Self.macTiming() : nil)
@@ -537,11 +545,13 @@ final class InputInjector {
             let check = upCheck.posting(stroke, table: table, posted: lastKeyFlags)
             if post(event) { Stats.shared.bump(letGo ? "in.keyLetGo" : "in.key") }
             guard let check else { continue }
+            cleared |= check.cleared
             if !dryRun { checkKeyModifiersLeft(check.id, key: stroke.virtualKey); continue }
             // A dry run's table is its own: the check reads it at once, and it holds nothing it should not.
             _ = upCheck.read(check.id, table: lastKeyFlags, posted: lastKeyFlags, held: keys.heldFlags)
             if testLog { print("Test input: key \(stroke.virtualKey) up: the table read again in 0.25 s for \(KeyStrokes.names(check.cleared))") }
         }
+        return letGo ? cleared & ~keys.heldFlags : 0
     }
 
     /// A device left: every key it still holds down goes up (KeyStrokes.release), so a key or a
@@ -550,20 +560,20 @@ final class InputInjector {
     /// no longer served (`revoked`) lets go of a button it holds down too, as does a device that requested this for a touch drag
     /// (RevokedInput.buttonsLetGo), or every later move would be a drag.
     func releaseKeys(of device: KeyStrokes.Device, releaseButtons: Bool) {
-        post(keys.release(device), letGo: true)
+        let cleared = post(keys.release(device), letGo: true)
         for action in RevokedInput.buttonsLetGo(by: device, releaseButtons: releaseButtons, leftOwner: left.isDown ? left.owner : nil,
                                                 rightOwner: right.isDown ? right.owner : nil) {
-            pointer(action, at: pointerNow())
+            pointer(action, at: pointerNow(), clearingModifiers: cleared)
         }
     }
 
     /// The host is going: every key any device holds down goes up (KeyStrokes.releaseAll), then a
     /// button still down, where the pointer is, so nothing a device pressed outlives Sill on the Mac.
     func releaseAll() {
-        post(keys.releaseAll(), letGo: true)
+        let cleared = post(keys.releaseAll(), letGo: true)
         stopRepeating()
-        if left.isDown { pointer(.leftUp, at: pointerNow()) }
-        if right.isDown { pointer(.rightUp, at: pointerNow()) }
+        if left.isDown { pointer(.leftUp, at: pointerNow(), clearingModifiers: cleared) }
+        if right.isDown { pointer(.rightUp, at: pointerNow(), clearingModifiers: cleared) }
     }
 
     /// Shift, control, option and command: the modifiers that change a click or a scroll.
