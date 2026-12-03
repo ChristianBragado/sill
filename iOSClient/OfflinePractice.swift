@@ -63,7 +63,7 @@ struct OfflinePractice: View {
                         .accessibilityIdentifier("practice-continue")
                 } else if lesson != .read && !twoColumns {
                     keyboard(for: lesson)
-                        .frame(height: 250)
+                        .frame(height: typeSize.isAccessibilitySize ? 350 : 250)
                 }
             } else {
                 recap
@@ -76,42 +76,67 @@ struct OfflinePractice: View {
     }
 
     private var header: some View {
-        HStack(spacing: 9) {
-            if let onClose {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .background(Palette.control, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close practice")
-                .accessibilityIdentifier("practice-close")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 9) {
+                closeButton
+                headerLabel.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 2)
+                skipButton
             }
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Offline practice")
-                    .font(.headline)
-                if let lesson, let index = PracticeLesson.allCases.firstIndex(of: lesson) {
-                    Text("Lesson \(index + 1) of \(PracticeLesson.allCases.count)")
-                        .font(.caption)
-                        .foregroundStyle(Palette.barLabel)
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    closeButton
+                    Spacer(minLength: 2)
+                    skipButton
                 }
+                headerLabel
             }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 2)
-            if let lesson, outcomes[lesson] == nil {
-                Button("Skip") {
-                    record(.skipped, lesson: lesson)
-                    advance(from: lesson)
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Palette.accent)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 44, minHeight: 44)
-                .buttonStyle(.plain)
-                .accessibilityLabel("Skip lesson")
-                .accessibilityIdentifier("practice-skip")
+        }
+    }
+
+    private var headerLabel: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Offline practice")
+                .font(.headline)
+            if let lesson, let index = PracticeLesson.allCases.firstIndex(of: lesson) {
+                Text("Lesson \(index + 1) of \(PracticeLesson.allCases.count)")
+                    .font(.caption)
+                    .foregroundStyle(Palette.barLabel)
             }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var closeButton: some View {
+        if let onClose {
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .background(Palette.control, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close practice")
+            .accessibilityIdentifier("practice-close")
+        }
+    }
+
+    @ViewBuilder private var skipButton: some View {
+        if let lesson, outcomes[lesson] == nil {
+            Button {
+                record(.skipped, lesson: lesson)
+                advance(from: lesson)
+            } label: {
+                Text("Skip")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Palette.accent)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Skip lesson")
+            .accessibilityIdentifier("practice-skip")
         }
     }
 
@@ -125,11 +150,15 @@ struct OfflinePractice: View {
                 ReadPracticeScene(model: reading, zoom: zoom, height: paneHeight,
                                   onToggle: toggleRead, onAnswer: { reading.answer($0) })
             case .edit:
-                Text(edit.instruction)
+                let instruction = Text(edit.instruction)
                     .font(.subheadline)
                     .foregroundStyle(Palette.barLabel)
                     .fixedSize(horizontal: false, vertical: true)
-                    .lineLimit(2, reservesSpace: true)
+                if typeSize.isAccessibilitySize {
+                    instruction
+                } else {
+                    instruction.lineLimit(2, reservesSpace: true)
+                }
                 EditPracticeScene(edit: edit, pointer: editPointer, onSelect: selectEdit)
                     .frame(height: paneHeight)
                     .overlay(alignment: .topTrailing) {
@@ -233,12 +262,17 @@ struct OfflinePractice: View {
             VStack(spacing: 1) {
                 ForEach(PracticeLesson.allCases, id: \.self) { lesson in
                     let completed = outcomes[lesson] == .completed
-                    HStack(spacing: 12) {
-                        Image(systemName: lesson.symbol)
-                            .frame(width: 24)
-                            .foregroundStyle(Palette.accent)
-                        Text(lesson.title)
-                        Spacer()
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                        : AnyLayout(HStackLayout(spacing: 12))
+                    layout {
+                        Label {
+                            Text(lesson.title)
+                        } icon: {
+                            Image(systemName: lesson.symbol)
+                                .foregroundStyle(Palette.accent)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         Label(completed ? "Completed" : "Skipped",
                               systemImage: completed ? "checkmark.circle.fill" : "forward.circle")
                             .foregroundStyle(completed ? Palette.accent : Palette.barLabel)
@@ -265,6 +299,7 @@ struct OfflinePractice: View {
                 Label("Replay", systemImage: "arrow.counterclockwise")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .foregroundStyle(Palette.accent)
             .buttonStyle(.plain)
@@ -515,6 +550,7 @@ private struct EditPracticeScene: View {
                 onSelect(CGPoint(x: point.x / size.width, y: point.y / size.height))
             }
         }
+        .dynamicTypeSize(...DynamicTypeSize.large)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Pier Note")
         .accessibilityValue(String(edit.text))
@@ -572,6 +608,7 @@ private struct FilePracticeScene: View {
             }
             .clipShape(.rect(cornerRadius: 14))
         }
+        .dynamicTypeSize(...DynamicTypeSize.large)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Files")
         .accessibilityValue(fileMove.movedFile ? "Route Map in Trips"

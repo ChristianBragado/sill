@@ -106,7 +106,8 @@ final class SharedKeyboardSurface: UIView {
         dragIcon.contentMode = .scaleAspectFit
         dragIcon.tintColor = UIColor(Palette.accent)
         dragBadge.addSubview(dragIcon)
-        dragLabel.font = .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold)
+        dragLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13, weight: .semibold))
+        dragLabel.adjustsFontForContentSizeCategory = true
         dragLabel.textColor = UIColor(Palette.text)
         dragLabel.adjustsFontSizeToFitWidth = true
         dragLabel.minimumScaleFactor = 0.7
@@ -297,7 +298,14 @@ final class SharedKeyboardSurface: UIView {
             previousSize = bounds.size
         }
         hitZones.removeAll(keepingCapacity: true)
-        let hintHeight = min(22, bounds.height * 0.085)
+        let largeType = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        hint.numberOfLines = largeType ? 0 : 1
+        dragLabel.numberOfLines = largeType ? 0 : 1
+        let compactHintHeight = min(22, bounds.height * 0.085)
+        let hintWidth = max(0, bounds.width - 12)
+        let requestedHintHeight = hint.sizeThatFits(CGSize(width: hintWidth, height: .greatestFiniteMagnitude)).height + 4
+        let hintRoom = max(compactHintHeight, bounds.height - 36 * CGFloat(rows.count))
+        let hintHeight = largeType ? min(requestedHintHeight, hintRoom) : compactHintHeight
         // The right page of a half-open book can be taller than a keyboard.
         // Use that spare area for pointing instead of stretching the caps vertically.
         let rowHeight = min(64, max(0, bounds.height - hintHeight) / CGFloat(rows.count))
@@ -306,9 +314,9 @@ final class SharedKeyboardSurface: UIView {
         let keyTop = hasWell ? spare : max(0, spare - hintHeight) / 2
         extraPad.isHidden = !hasWell
         extraPad.frame = CGRect(x: 2, y: 2, width: max(0, bounds.width - 4), height: max(0, spare - 6))
-        hint.frame = CGRect(x: 0, y: hasWell ? (spare - hintHeight) / 2 : bounds.height - hintHeight,
-                            width: bounds.width, height: hintHeight)
-        let badgeWidth = min(max(0, hint.bounds.width - 8), dragLabel.intrinsicContentSize.width + 46)
+        hint.frame = CGRect(x: 6, y: hasWell ? (spare - hintHeight) / 2 : bounds.height - hintHeight,
+                            width: hintWidth, height: hintHeight)
+        let badgeWidth = largeType ? hintWidth : min(hintWidth, dragLabel.intrinsicContentSize.width + 46)
         dragBadge.frame = CGRect(x: hint.frame.midX - badgeWidth / 2, y: hint.frame.minY,
                                  width: badgeWidth, height: hintHeight)
         dragBadge.layer.cornerRadius = hintHeight / 2
@@ -323,6 +331,7 @@ final class SharedKeyboardSurface: UIView {
                 let box = CGRect(x: x, y: keyTop + CGFloat(i) * rowHeight, width: unit * cap.weight, height: rowHeight)
                 let button = buttons[cap.target]!
                 button.frame = box.insetBy(dx: min(2, box.width / 10), dy: min(2.5, rowHeight / 10))
+                button.accessibilityFrameInContainerSpace = box
                 let size = min(25, max(14, rowHeight * 0.46))
                 button.titleLabel?.font = .systemFont(ofSize: cap.title.count > 2 ? min(size, 17) : size)
                 hitZones.append((box, cap.target))
