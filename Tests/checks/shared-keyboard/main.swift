@@ -152,4 +152,20 @@ expect(board.activate(.secondary), [.secondaryClick])
 expect(board.began(12, at: .zero, target: .primary), [.primary(down: true)])
 expect(board.cancelAll(), [.primary(down: false)])
 expect(board.ended([12: .zero]), [])
+
+// Staggered taps on the same drag cap must not drop or start the drag a second time.
+expect(board.began(13, at: .zero, target: .drag), [])
+expect(board.began(14, at: .zero, target: .drag), [])
+expect(board.ended([13: .zero]), [.primary(down: true)])
+expect(board.ended([14: .zero]), [])
+expect(board.began(15, at: .zero, target: .drag), [])
+expect(board.began(16, at: .zero, target: .drag), [])
+expect(board.ended([15: .zero]), [.primary(down: false)])
+expect(board.ended([16: .zero]), [])
+
+// An assistive modifier and a finger on the same cap share a single release.
+expect(board.activate(.modifier(shift)), [.modifier(shift, down: true)])
+expect(board.began(17, at: .zero, target: .modifier(shift)), [])
+expect(board.began(18, at: .zero, target: .primary), [.primary(down: true)])
+expect(board.ended([17: .zero, 18: .zero]), [.primary(down: false), .modifier(shift, down: false)])
 print("Latched drop, mixed assistive and touch drag, Escape before up, and resumed clicks passed.")

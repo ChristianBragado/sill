@@ -201,11 +201,12 @@ struct SharedKeyboardGestures {
         }
         let held = modifiers
         for id in ids { touches.removeValue(forKey: id) }
+        let released = held.subtracting(modifiers)
         if (primary == .pressed || primary == .dragging)
             && !touches.values.contains(where: { $0.target == .primary && $0.canTap }) {
             out += endPrimary()
         }
-        out += held.subtracting(modifiers).sorted(by: >).map { .modifier($0, down: false) }
+        out += released.sorted(by: >).map { .modifier($0, down: false) }
         let remaining = motionIDs
         if finishesMotionTouch && remaining.count == 2 && motion == .undecided {
             // A third typing finger left. A new pair's travel begins now.
@@ -277,16 +278,22 @@ struct SharedKeyboardGestures {
 
     private mutating func beginPrimary(_ state: Primary) -> [Output] {
         let wasScrolling = motion == .scroll
-        suppressTaps(motionIDs)
-        for id in touches.keys where touches[id]?.target == .secondary { touches[id]?.canTap = false }
-        if motionIDs.count > 1 { motion = .suppressed }
+        let moving = motionIDs
+        suppressTaps(moving)
+        suppressButtonTaps([.drag, .secondary])
+        if moving.count > 1 { motion = .suppressed }
         primary = state
         return wasScrolling ? [.scrollEnded, .primary(down: true)] : [.primary(down: true)]
     }
 
     private mutating func endPrimary() -> [Output] {
+        suppressButtonTaps([.drag])
         primary = .idle
         return [.primary(down: false)] + releaseLatchedModifiers()
+    }
+
+    private mutating func suppressButtonTaps(_ targets: Set<Target>) {
+        for (id, touch) in touches where targets.contains(touch.target) { touches[id]?.canTap = false }
     }
 
     private mutating func releaseLatchedModifiers() -> [Output] {
