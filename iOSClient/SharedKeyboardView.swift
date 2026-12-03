@@ -36,6 +36,18 @@ final class SharedKeyboardSurface: UIView {
     private typealias Target = SharedKeyboardGestures.Target
     private typealias Output = SharedKeyboardGestures.Output
 
+    private final class CapButton: UIButton {
+        var touchFrame = CGRect.zero
+
+        override var accessibilityFrame: CGRect {
+            get {
+                guard let superview, !touchFrame.isEmpty else { return super.accessibilityFrame }
+                return UIAccessibility.convertToScreenCoordinates(touchFrame, in: superview)
+            }
+            set { super.accessibilityFrame = newValue }
+        }
+    }
+
     private struct Cap {
         let target: Target
         let title: String
@@ -69,7 +81,7 @@ final class SharedKeyboardSurface: UIView {
     private var held: KeyModifiers = []
     private var numbers = false
     private var rows: [[Cap]] = []
-    private var buttons: [Target: UIButton] = [:]
+    private var buttons: [Target: CapButton] = [:]
     private var hitZones: [(CGRect, Target)] = []
     private let hint = UILabel()
     private let extraPad = UIView()
@@ -199,7 +211,7 @@ final class SharedKeyboardSurface: UIView {
         for button in buttons.values { button.removeFromSuperview() }
         buttons.removeAll()
         for cap in rows.joined() {
-            let button = UIButton(type: .custom)
+            let button = CapButton(type: .custom)
             button.layer.cornerCurve = .continuous
             button.layer.cornerRadius = 7
             button.titleLabel?.adjustsFontSizeToFitWidth = true
@@ -331,7 +343,7 @@ final class SharedKeyboardSurface: UIView {
                 let box = CGRect(x: x, y: keyTop + CGFloat(i) * rowHeight, width: unit * cap.weight, height: rowHeight)
                 let button = buttons[cap.target]!
                 button.frame = box.insetBy(dx: min(2, box.width / 10), dy: min(2.5, rowHeight / 10))
-                button.accessibilityFrameInContainerSpace = box
+                button.touchFrame = box
                 let size = min(25, max(14, rowHeight * 0.46))
                 button.titleLabel?.font = .systemFont(ofSize: cap.title.count > 2 ? min(size, 17) : size)
                 hitZones.append((box, cap.target))
