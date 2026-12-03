@@ -40,9 +40,10 @@ let clamped = CGRect(x: -1400, y: 80, width: 992, height: 720)
 let manual = clamped.offsetBy(dx: 123, dy: 35)
 let away = CGRect(x: 2600, y: 40, width: 780, height: 366)
 let start = Date(timeIntervalSinceReferenceDate: 800)
+let secondMonitor = CGRect(x: 0, y: 0, width: 1920, height: 1080)
 typealias Recovery = DesktopFitJournal.Recovery
 func decision(_ recovery: Recovery, _ listed: CGRect, _ ax: CGRect, _ seconds: Double) -> Recovery.Step {
-    recovery.step(listed: listed, ax: ax, target: target, display: laptop, now: start.addingTimeInterval(seconds))
+    recovery.step(listed: listed, ax: ax, target: target, display: laptop, physical: [laptop, secondMonitor], now: start.addingTimeInterval(seconds))
 }
 var repair = Recovery()
 check(decision(repair, away, away, 0) == .restoreFrame, "original frame gets one complete attempt")
@@ -69,6 +70,16 @@ for time in [8.0, 300, 86400] {
 check(decision(repair, manual, manual, 9) == .accept, "a formerly blocked window can finish without more writes")
 let huge = CGRect(x: -1500, y: 45, width: 3800, height: 1100)
 check(decision(repair, huge, huge, 9) == .accept, "reachable title bar of oversized window counts as home")
+
+var returned = Recovery()
+returned.reachedHome = true
+returned.writes = 1
+returned.lastWriteAt = start
+let movedToMonitor = CGRect(x: 300, y: 50, width: 900, height: 600)
+check(decision(returned, movedToMonitor, movedToMonitor, 100) == .accept, "the user owns a returned window on their second monitor")
+check(decision(returned, away, movedToMonitor, 100) == .wait, "mixed virtual and physical observations issue no write")
+check(decision(returned, away, away, 100) == .rescuePosition, "a returned window shifted back onto the virtual stage is still rescued")
+check(decision(repair, movedToMonitor, movedToMonitor, 100) == .wait, "an exhausted restore with no confirmed arrival cannot claim success on another display")
 
 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 defer { try? FileManager.default.removeItem(at: directory) }
@@ -97,6 +108,18 @@ try second.lock()
 let afterRestart = try second.read()!.windows[0].recovery!
 check(decision(afterRestart, away, away, 2000) == .wait, "reloading the same journal cannot mint new writes")
 check(decision(afterRestart, manual, manual, 2000) == .accept, "reloading leaves current home geometry alone")
+// Model a crash after the focus intent is written but before an async activation completes.
+// A new host must not take focus from the app the user selected while it was away.
+var focusLedger = exhausted
+let eligibleFocus = try second.takeFocus(from: &focusLedger)
+check(eligibleFocus?.owner == owner && focusLedger.focus == nil, "only the first eligible pass can activate")
+let repeatedFocus = try second.takeFocus(from: &focusLedger)
+check(repeatedFocus == nil, "repeated recovery cannot raise the app again")
+second.unlock()
+try second.lock()
+var restartedFocus = try second.read()!
+let afterCrashFocus = try second.takeFocus(from: &restartedFocus)
+check(afterCrashFocus == nil, "restart preserves the consumed focus intent")
 let permissions = try FileManager.default.attributesOfItem(atPath: second.file.path)[.posixPermissions] as? NSNumber
 check(permissions?.intValue == 0o600, "the journal is private")
 var update = saved

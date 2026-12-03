@@ -50,9 +50,10 @@ extension DesktopFitStage {
             guard windows.available, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let rows = windows.rows(onScreenOnly: false) else { return false }
             let listed = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
             var pending: [DesktopFitJournal.Window] = []
+            let physical = DesktopFitWindows.physical.map { CGDisplayBounds($0) }
             for index in ledger.windows.indices {
                 let id = ledger.windows[index].id
-                if try !restored(index, row: listed[id], ledger: &ledger) {
+                if try !restored(index, row: listed[id], ledger: &ledger, physical: physical) {
                     pending.append(ledger.windows[index])
                 }
             }
@@ -81,11 +82,14 @@ extension DesktopFitStage {
                 }
                 return false
             }
-            if let focus = ledger.focus {
+            if ledger.focus != nil {
                 // When the source Space changed, activating the saved app could switch it back.
                 let sourceExists = DesktopFitWindows.physical.contains { DesktopFitWindows.uuid($0) == ledger.source }
-                if !sourceExists || windows.activeSpace(ledger.source) == ledger.space {
-                    guard windows.restoreFocus(focus, listed: listed) else { return false }
+                if (!sourceExists || windows.activeSpace(ledger.source) == ledger.space),
+                   let saved = try store.takeFocus(from: &ledger) {
+                    journal = ledger
+                    // Activation is best-effort. A later user selection must win.
+                    _ = windows.restoreFocus(saved, listed: listed)
                 }
             }
             try store.clear()
@@ -94,7 +98,7 @@ extension DesktopFitStage {
             retiredDisplay = nil
             lastRepairError = nil
             store.unlock()
-            print("Desktop fit recovery finished.")
+            print("Desktop fit recovery verified.")
             return true
         } catch {
             if lastRepairError != error.localizedDescription { print("Desktop fit recovery pending: \(error.localizedDescription)") }
@@ -106,7 +110,8 @@ extension DesktopFitStage {
     /// Only a surviving, positively identified AX window on the appropriate active
     /// Space may be moved. A busy app stays in the journal. A closed or replaced
     /// window is retired without a write, even when the same PID reuses its CG ID.
-    private func restored(_ index: Int, row: DesktopFitWindows.Row?, ledger: inout DesktopFitJournal) throws -> Bool {
+    private func restored(_ index: Int, row: DesktopFitWindows.Row?, ledger: inout DesktopFitJournal,
+                          physical: [CGRect]) throws -> Bool {
         let entry = ledger.windows[index]
         guard let row, row.pid == entry.owner.pid else { return true }
         guard let owner = windows.owner(row.pid) else { return false }
@@ -116,7 +121,8 @@ extension DesktopFitStage {
 
         // A window which was home before staging failed is already released. Remember this
         // while another app or display removal keeps the journal open.
-        if StageRelease.same(row.frame, home.frame) && !row.onScreen {
+        if !row.onScreen && (StageRelease.same(row.frame, home.frame)
+                             || (progress.reachedHome && physical.contains { progress.onDisplay(row.frame, $0) })) {
             if !progress.reachedHome {
                 progress.reachedHome = true
                 try save(progress, at: index, in: &ledger)
@@ -125,10 +131,9 @@ extension DesktopFitStage {
         }
         guard row.onScreen, let live = windows.exactElement(row.id, pid: row.pid), let token = windows.token(of: live) else { return false }
         guard token == entry.token else { return true }
-        guard !WindowSizer.isFullScreen(live) else { return false }
         guard let frame = WindowSizer.frame(of: live) else { return false }
         let now = Date()
-        let step = progress.step(listed: row.frame, ax: frame, target: home.frame, display: home.display, now: now)
+        let step = progress.step(listed: row.frame, ax: frame, target: home.frame, display: home.display, physical: physical, now: now)
         switch step {
         case .accept:
             if !progress.reachedHome {
@@ -142,6 +147,7 @@ extension DesktopFitStage {
         case .wait:
             return false
         case .restoreFrame, .rescuePosition:
+            guard !WindowSizer.isFullScreen(live) else { return false }
             let sourceExists = DesktopFitWindows.physical.contains { DesktopFitWindows.uuid($0) == entry.display }
             guard !sourceExists || windows.activeSpace(entry.display) == ledger.space else { return false }
             progress.writes += 1

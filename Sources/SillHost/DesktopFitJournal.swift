@@ -30,12 +30,16 @@ struct DesktopFitJournal: Codable {
 
         enum Step: Equatable { case accept, wait, restoreFrame, rescuePosition }
 
-        func step(listed: CGRect, ax: CGRect, target: CGRect, display: CGRect, now: Date) -> Step {
+        func step(listed: CGRect, ax: CGRect, target: CGRect, display: CGRect, physical: [CGRect], now: Date) -> Step {
             if StageRelease.same(listed, target) && StageRelease.same(ax, target) { return .accept }
             // A full-frame restore got the window home. The app may clamp its size or the
             // user may move it again. Wait for both AX and CG before retiring ownership.
             if writes > 0 || reachedHome {
-                let cgHome = onDisplay(listed, display), axHome = onDisplay(ax, display)
+                // Once the source was confirmed, the user owns the window on every physical
+                // monitor. A compositor move back onto the stage still needs recovery.
+                let acceptable = reachedHome ? physical : [display]
+                let cgHome = acceptable.contains { onDisplay(listed, $0) }
+                let axHome = acceptable.contains { onDisplay(ax, $0) }
                 if cgHome && axHome { return .accept }
                 if cgHome != axHome { return .wait }
             }
@@ -50,7 +54,7 @@ struct DesktopFitJournal: Codable {
             return writes == 0 ? .restoreFrame : .rescuePosition
         }
 
-        private func onDisplay(_ frame: CGRect, _ display: CGRect) -> Bool {
+        func onDisplay(_ frame: CGRect, _ display: CGRect) -> Bool {
             // Use the same midpoint as enrollment. A window larger than the destination
             // can have its midpoint off-screen even with its title bar safely at home.
             if display.contains(CGPoint(x: frame.midX, y: frame.midY)) { return true }
@@ -124,6 +128,17 @@ final class DesktopFitStore {
         try handle.write(contentsOf: data)
         try handle.synchronize()
         guard rename(temp.path, file.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
+    /// Remove the saved focus before any call that can activate or raise an app. Recovery may
+    /// restart during that call or after a failed clear; neither may take focus a second time.
+    func takeFocus(from ledger: inout DesktopFitJournal) throws -> DesktopFitJournal.Focus? {
+        guard let saved = ledger.focus else { return nil }
+        var consumed = ledger
+        consumed.focus = nil
+        try write(consumed)
+        ledger = consumed
+        return saved
     }
 
     func clear() throws {
