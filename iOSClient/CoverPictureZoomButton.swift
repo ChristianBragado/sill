@@ -100,7 +100,7 @@ struct CoverZoomControl: View {
         .buttonStyle(.plain)
         .foregroundStyle(Palette.text)
         .padding(12)
-        .frame(width: 270)
+        .frame(width: dynamicType.isAccessibilitySize ? 304 : 270)
         .preferredColorScheme(.dark)
         .accessibilityAction(.escape) { showsLevels = false }
     }
@@ -113,6 +113,7 @@ struct CoverZoomControl: View {
         } label: {
             Text(whole ? "1× Whole View" : levelText(level))
                 .font(.callout.weight(.semibold).monospacedDigit())
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .modifier(ZoomChoice(selected: current))
