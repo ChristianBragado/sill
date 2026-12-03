@@ -345,6 +345,7 @@ final class SharedKeyboardSurface: UIView {
             case .key(let key): keyReleased(key)
             case .modifier(let usage, let down): modifier(usage, down: down)
             case .primary(let down): pointer(down ? .leftDown : .leftUp)
+            case .dragDown: pointer(.dragDown(supported: currentClient?.hostFreshDrag == true))
             case .secondaryClick: pointer(.rightDown); pointer(.rightUp)
             case .escape:
                 send(.key(hidUsage: 0x29, down: true, modifiers: 0))

@@ -302,7 +302,12 @@ final class StreamClient: ObservableObject {
     /// the device is ready before the Mac has judged its certificate); nil while disconnected. The
     /// panel gives the first state two seconds before it calls the Mac an older one.
     @Published var connectedAt: Date? {
-        didSet { if connectedAt != oldValue { onSharedKeyboardInputInvalidated?() } }
+        didSet {
+            if connectedAt != oldValue {
+                hostFreshDrag = false
+                onSharedKeyboardInputInvalidated?()
+            }
+        }
     }
     /// The next pick's token: strictly increasing for the life of the process, never reset, so an
     /// answer can never be taken for one to an earlier connection's pick.
@@ -961,6 +966,7 @@ final class StreamClient: ObservableObject {
     /// with the session.
     @Published var hostVersion: String?
     @Published var hostProtocol: Int?
+    var hostFreshDrag = false
     /// Which trackpad gestures this session's Mac takes (`WindowList.gestures`): 1 for kind 28's
     /// six, nil from a Mac before 2026-09-27, which is sent none (`sendGesture`). Cleared with the
     /// session.
@@ -4513,6 +4519,7 @@ final class StreamClient: ObservableObject {
                 self.sessionHost = list.launchID
                 if self.hostVersion != list.hostVersion { self.hostVersion = list.hostVersion }
                 if self.hostProtocol != list.protocol { self.hostProtocol = list.protocol }
+                self.hostFreshDrag = list.freshDrag == true
                 if self.hostGestures != list.gestures { self.hostGestures = list.gestures }
                 self.hostKeyRepeat = list.keyRepeat
                 self.desktopStopsChanged(list)

@@ -22,18 +22,13 @@ import StreamProtocol
 /// repeats a key (KeyRepeat: posted events never repeat by themselves).
 @MainActor
 final class InputInjector {
-    /// Two downs of the same button within this time and distance are a double (then triple) click.
-    private static let multiClickInterval: CFTimeInterval = 0.35
-    private static let multiClickSlop: CGFloat = 12
-
     private struct ButtonState {
         var isDown = false
         /// The device whose down of it went last, while it is down: once the Mac no longer serves that
         /// device, its up of this button is the only input of it that still goes (RevokedInput).
         var owner: KeyStrokes.Device?
-        var clicks: Int64 = 1
-        var lastDownAt: CFAbsoluteTime = -1_000
-        var lastDownPoint: CGPoint = .zero
+        var sequence = PointerClickSequence()
+        var clicks: Int64 { sequence.count }
     }
 
     /// `.hidSystemState` merges with the real HID state, so a modifier physically held on the Mac
@@ -151,6 +146,7 @@ final class InputInjector {
     /// TEST ONLY: one line for an event a dry run would have posted (`testLog`).
     private func logTest(_ event: CGEvent) {
         let what: String
+        var mouseButton = false
         switch event.type {
         case .keyDown, .keyUp, .flagsChanged:
             let key = event.getIntegerValueField(.keyboardEventKeycode)
@@ -159,12 +155,12 @@ final class InputInjector {
             print("Test input: \(what) (\(KeyStrokes.names(lastKeyFlags)))")
             return
         case .mouseMoved: what = "pointer move"
-        case .leftMouseDown: what = "left mouse down"
-        case .leftMouseUp: what = "left mouse up"
-        case .leftMouseDragged: what = "left mouse drag"
-        case .rightMouseDown: what = "right mouse down"
-        case .rightMouseUp: what = "right mouse up"
-        case .rightMouseDragged: what = "right mouse drag"
+        case .leftMouseDown: what = "left mouse down"; mouseButton = true
+        case .leftMouseUp: what = "left mouse up"; mouseButton = true
+        case .leftMouseDragged: what = "left mouse drag"; mouseButton = true
+        case .rightMouseDown: what = "right mouse down"; mouseButton = true
+        case .rightMouseUp: what = "right mouse up"; mouseButton = true
+        case .rightMouseDragged: what = "right mouse drag"; mouseButton = true
         case .scrollWheel: what = Self.scrollTestText(event)
         default: what = "event \(event.type.rawValue)"
         }
@@ -173,7 +169,8 @@ final class InputInjector {
         // a gesture (`postScroll`).
         let placed = event.type != .mouseMoved
         let at = placed ? " at \(Int(event.location.x.rounded())),\(Int(event.location.y.rounded()))" : ""
-        print("Test input: \(what) (\(KeyStrokes.names(lastKeyFlags)))\(at)")
+        let clicks = mouseButton ? " click state \(event.getIntegerValueField(.mouseEventClickState))" : ""
+        print("Test input: \(what) (\(KeyStrokes.names(lastKeyFlags)))\(at)\(clicks)")
     }
 
     /// TEST ONLY: a scroll event as the log gives it, "scroll dy 12 dx 0, gesture changed": its point
@@ -225,8 +222,8 @@ final class InputInjector {
             if left.isDown { type = .leftMouseDragged; button = .left; clicks = left.clicks }
             else if right.isDown { type = .rightMouseDragged; button = .right; clicks = right.clicks }
             else { type = .mouseMoved; button = .left }
-        case .leftDown:
-            beginClick(&left, at: location, by: device)
+        case .leftDown, .leftDragDown:
+            beginClick(&left, at: location, by: device, explicitDrag: action == .leftDragDown)
             type = .leftMouseDown; button = .left; clicks = left.clicks
         case .leftUp:
             left.isDown = false; left.owner = nil
@@ -269,18 +266,11 @@ final class InputInjector {
                                leftOwner: left.isDown ? left.owner : nil, rightOwner: right.isDown ? right.owner : nil)
     }
 
-    private func beginClick(_ state: inout ButtonState, at location: CGPoint, by device: KeyStrokes.Device?) {
-        let now = CFAbsoluteTimeGetCurrent()
-        let moved = hypot(location.x - state.lastDownPoint.x, location.y - state.lastDownPoint.y)
-        if now - state.lastDownAt <= Self.multiClickInterval && moved <= Self.multiClickSlop {
-            state.clicks += 1            // 2 = double-click, 3 = triple, and on up from there
-        } else {
-            state.clicks = 1
-        }
+    private func beginClick(_ state: inout ButtonState, at location: CGPoint, by device: KeyStrokes.Device?,
+                            explicitDrag: Bool = false) {
+        state.sequence.begin(at: location, time: CFAbsoluteTimeGetCurrent(), explicitDrag: explicitDrag)
         state.isDown = true
         state.owner = device
-        state.lastDownAt = now
-        state.lastDownPoint = location
     }
 
     // MARK: Scroll

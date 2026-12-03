@@ -6,9 +6,19 @@ import Foundation
 public enum PointerAction: String, Codable {
     case move       // cursor only (Pencil hover, finger position)
     case leftDown
+    /// A fresh primary press for an explicit drag. Send only if the host advertises it.
+    case leftDragDown
     case leftUp
     case rightDown
     case rightUp
+
+    public var isButtonDown: Bool {
+        self == .leftDown || self == .leftDragDown || self == .rightDown
+    }
+
+    public static func dragDown(supported: Bool) -> PointerAction {
+        supported ? .leftDragDown : .leftDown
+    }
 }
 
 public enum InputEvent: Codable, Hashable {

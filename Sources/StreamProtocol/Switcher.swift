@@ -95,6 +95,8 @@ public struct WindowList: Codable {
     /// sends them as keys only to a host that says so (the device's KeyTyping). Set after the initializer,
     /// whose parameters stay as they were: `list.keyRepeat = KeyRepeat.generation`.
     public var keyRepeat: Int?
+    /// True when the host can start an explicit drag separately from a multi-click sequence.
+    public var freshDrag: Bool?
     /// How many stops the Desktop has (DesktopDisplays: the Mac's displays, never Sill's own nor macOS's
     /// stand-in, one per mirror set), 2 or more, and which of them it shows, or comes back to while a
     /// window streams, counting from 1 in the cycle's order: 1 is the main display, then each display to

@@ -189,7 +189,7 @@ struct DisplayWake {
     mutating func pass(_ event: InputEvent, from device: ObjectIdentifier, at now: TimeInterval,
                        asleep: () -> Bool) -> Passed {
         guard case .pointer(let action, let x, let y) = event, action != .move else { return Passed(event: event, waking: false) }
-        let button: Button = action == .leftDown || action == .leftUp ? .left : .right
+        let button: Button = action == .rightDown || action == .rightUp ? .right : .left
         if action == .leftUp || action == .rightUp {
             guard heldBack[device]?.contains(button) == true else { return Passed(event: event, waking: false) }
             letGo(button, of: device)

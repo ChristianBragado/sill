@@ -16,6 +16,26 @@ let A = ObjectIdentifier(deviceA), B = ObjectIdentifier(deviceB)
 typealias C = PointerControl
 func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
 
+// A click followed 255 ms later by explicit Drag at the same icon starts a fresh count.
+do {
+    let icon = pt(50, 60)
+    var seq = PointerClickSequence()
+    seq.begin(at: icon, time: 1, explicitDrag: false)
+    check(seq.count == 1, "initial click starts at one")
+    seq.begin(at: icon, time: 1.255, explicitDrag: true)
+    check(seq.count == 1, "the rapid explicit drag presses with count one, carried through drag and up")
+    seq.begin(at: icon, time: 1.3, explicitDrag: false)
+    check(seq.count == 1, "a click right after Drop starts a new chain")
+    seq.begin(at: icon, time: 1.4, explicitDrag: false)
+    check(seq.count == 2, "two ordinary presses still make a double-click")
+    seq.begin(at: pt(62, 60), time: 1.5, explicitDrag: false)
+    check(seq.count == 3, "an ordinary triple-click still includes the existing 12-point limit")
+    seq.begin(at: pt(75, 60), time: 1.6, explicitDrag: false)
+    check(seq.count == 1, "a press outside existing slop starts another click chain")
+    seq.begin(at: pt(75, 60), time: 1.951, explicitDrag: false)
+    check(seq.count == 1, "a press after the existing 350 ms interval starts another click chain")
+}
+
 // MARK: Who has the pointer
 
 // At launch nobody has driven: the Mac has it, and the first read only sets the last position.

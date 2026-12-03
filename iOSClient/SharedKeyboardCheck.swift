@@ -123,6 +123,7 @@ final class SharedKeyboardCheck {
             }
             await drainInput()
             collect(true)
+            client.hostFreshDrag = true
             for name in ["d", "u", "o", "Space", "o", "k"] { try tap(name) }
             await check("Type a known phrase") { events in
                 events == [.text("d"), .text("u"), .text("o"),
@@ -200,7 +201,7 @@ final class SharedKeyboardCheck {
             await check("One-finger drag and drop keep the deck in place") { events in
                 idleControls && latchVisible && !dragStatusVisible() && keyFrames() == idleFrames
                     && dragButton.currentTitle == "Drag" && secondaryButton.currentTitle == "Right click"
-                    && actions(events) == [.leftDown, .move, .leftUp] && events.count == 3
+                    && actions(events) == [.leftDragDown, .move, .leftUp] && events.count == 3
             }
 
             let primaryButton = try button("Primary click")
@@ -216,7 +217,7 @@ final class SharedKeyboardCheck {
             try tap("Secondary click") // The same cap now reads Cancel.
             await check("Assistive drag cancels before releasing the button") { events in
                 canStart && announced && canMove && !dragStatusVisible() && primaryButton.accessibilityValue == nil
-                    && canceledDrag(events, after: [.leftDown, .move])
+                    && canceledDrag(events, after: [.leftDragDown, .move])
             }
 
             try tap("Drag")
@@ -224,7 +225,7 @@ final class SharedKeyboardCheck {
             client.active = previousSource == .desktop ? .none : .desktop
             client.active = previousSource
             await check("Source change cancels the old drag") { events in
-                !dragStatusVisible() && canceledDrag(events, after: [.leftDown])
+                !dragStatusVisible() && canceledDrag(events, after: [.leftDragDown])
             }
 
             try tap("Drag")
@@ -233,13 +234,19 @@ final class SharedKeyboardCheck {
             view.bind(client, active: true)
             try tap("Primary click")
             await check("Replacement connection receives no stale release") { events in
-                !dragStatusVisible() && actions(events) == [.leftDown, .leftDown, .leftUp] && events.count == 3
+                !dragStatusVisible() && actions(events) == [.leftDragDown, .leftDown, .leftUp] && events.count == 3
+            }
+
+            try tap("Drag")
+            try tap("Drag")
+            await check("Legacy host gets an ordinary down for Drag") { events in
+                actions(events) == [.leftDown, .leftUp] && events.count == 2
             }
         } catch { errorMessage = String(describing: error) }
 
         collect(false)
         let runID = UserDefaults.standard.string(forKey: "SillKeyboardCheckRun").flatMap(UUID.init(uuidString:)) ?? UUID()
-        let receipt = Receipt(runID: runID, passed: results.count == 10 && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
+        let receipt = Receipt(runID: runID, passed: results.count == 11 && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
         do {
             let url = URL.cachesDirectory.appending(path: "SillSharedKeyboardCheck.json")
             try JSONEncoder().encode(receipt).write(to: url, options: .atomic)

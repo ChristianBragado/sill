@@ -338,7 +338,7 @@ enum TextInputRules {
     /// leave it too.
     static func movesCaret(_ event: InputEvent) -> Bool {
         switch event {
-        case .pointer(let action, _, _): return action == .leftDown || action == .rightDown
+        case .pointer(let action, _, _): return action.isButtonDown
         case .key(_, let down, _): return down
         case .text, .scroll, .scrollGesture: return false
         }

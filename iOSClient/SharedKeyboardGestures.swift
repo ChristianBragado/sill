@@ -16,7 +16,7 @@ struct SharedKeyboardGestures {
     }
 
     enum Output: Equatable {
-        case key(String), modifier(UInt16, down: Bool), primary(down: Bool), secondaryClick
+        case key(String), modifier(UInt16, down: Bool), primary(down: Bool), dragDown, secondaryClick
         case pointer(CGPoint), scrollBegan, scroll(CGPoint), scrollEnded
         case escape
     }
@@ -283,7 +283,8 @@ struct SharedKeyboardGestures {
         suppressButtonTaps([.drag, .secondary])
         if moving.count > 1 { motion = .suppressed }
         primary = state
-        return wasScrolling ? [.scrollEnded, .primary(down: true)] : [.primary(down: true)]
+        let down: Output = state == .latched ? .dragDown : .primary(down: true)
+        return wasScrolling ? [.scrollEnded, down] : [down]
     }
 
     private mutating func endPrimary() -> [Output] {

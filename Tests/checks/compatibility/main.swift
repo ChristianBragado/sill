@@ -106,6 +106,24 @@ check(randomFailures == 0, "1,000 random pairs: \(randomFailures) wrong")
 // The payloads.
 let sorted = JSONEncoder(); sorted.outputFormatting = .sortedKeys
 func json<T: Encodable>(_ x: T) -> String { String(decoding: try! sorted.encode(x), as: UTF8.self) }
+
+// The old list and input shapes are enough to check both mixed-version pairings.
+struct LegacyDragWindowList: Codable { let macName: String; let active: StreamSource; let windows: [WindowInfo] }
+enum LegacyPointerAction: String, Codable { case leftDown, leftUp, rightDown, rightUp, move }
+enum LegacyPointerInput: Codable { case pointer(LegacyPointerAction, x: Double, y: Double) }
+let legacyList = LegacyDragWindowList(macName: "Mac", active: .desktop, windows: [])
+let oldHost = Wire.decode(WindowList.self, from: Wire.encode(legacyList))
+let fallback = InputEvent.pointer(.dragDown(supported: oldHost?.freshDrag == true), x: 0.4, y: 0.6)
+let legacy = LegacyPointerInput.pointer(.leftDown, x: 0.4, y: 0.6)
+check(json(fallback) == json(legacy), "new client sends the old host the original left-down payload")
+check(Wire.decode(InputEvent.self, from: Wire.encode(legacy)) == fallback, "new host handles an old client's ordinary left-down")
+var dragList = WindowList(macName: "Mac", windows: [], active: .desktop)
+dragList.freshDrag = true
+check(Wire.decode(LegacyDragWindowList.self, from: Wire.encode(dragList))?.active == .desktop, "old clients ignore the fresh drag capability")
+let newHost = Wire.decode(WindowList.self, from: Wire.encode(dragList))
+let freshDrag = InputEvent.pointer(.dragDown(supported: newHost?.freshDrag == true), x: 0.4, y: 0.6)
+check(Wire.decode(InputEvent.self, from: Wire.encode(freshDrag)) == .pointer(.leftDragDown, x: 0.4, y: 0.6),
+      "explicit drag uses a fresh down when the new host advertises it")
 let hello = Hello(appVersion: "1.0", build: "42", protocol: 1, device: "iPad (iPad14,1)")
 check(json(hello) == #"{"appVersion":"1.0","build":"42","device":"iPad (iPad14,1)","protocol":1}"#, "Hello's keys: \(json(hello))")
 check(json(Hello()) == "{}", "an empty hello is {}")

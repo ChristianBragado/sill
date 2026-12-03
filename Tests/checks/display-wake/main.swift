@@ -449,6 +449,16 @@ do {
     eq(w.heldBack.isEmpty, true, "and nobody else's held")
 }
 do {
+    var w = W(testHost: false)
+    let drag = InputEvent.pointer(.leftDragDown, x: 0.25, y: 0.75)
+    eq(w.pass(drag, from: devA, at: 0, asleep: { true }), heldPress(0.25, 0.75),
+       "an explicit primary drag on a sleeping display wakes it without pressing")
+    eq(w.pass(upL, from: devA, at: 0.1, asleep: { false }), heldRelease,
+       "the matching primary up is held back too")
+    eq(w.pass(drag, from: devA, at: 0.5, asleep: { false }), goesOn(drag),
+       "an explicit primary drag reaches an awake display with its intent intact")
+}
+do {
     // Left held back, right goes on: each button its own.
     var w = W(testHost: false)
     _ = w.pass(downL, from: devA, at: 0, asleep: { true })
