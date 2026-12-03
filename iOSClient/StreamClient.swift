@@ -136,6 +136,7 @@ final class StreamClient: ObservableObject {
     @Published var connected = false {
         didSet {
             guard connected != oldValue else { return }
+            if !connected { onSharedKeyboardInputInvalidated?() }
             DeviceIdleTimer.shared.update()          // auto-lock (PR #230)
             PictureInPictureHub.shared.update()      // Picture in Picture's offer (#291)
         }
@@ -259,6 +260,9 @@ final class StreamClient: ObservableObject {
     /// waits out a closed window stands down if this moved meanwhile: the user chose something,
     /// and the host cannot tell that request from a Desktop tap, so it could replace the choice.
     private var choicesSent = 0
+    /// The mounted keyboard uses this to let go of input before a local source change and when
+    /// the Mac changes sources or the session ends. Main thread.
+    var onSharedKeyboardInputInvalidated: (() -> Void)?
     @Published var active: StreamSource = .none {
         didSet {
             // The pointer sprite shows nothing while nothing streams.
@@ -268,6 +272,7 @@ final class StreamClient: ObservableObject {
                 renderPointer()
             }
             if active != oldValue {
+                onSharedKeyboardInputInvalidated?()
                 DeviceIdleTimer.shared.update()          // auto-lock (PR #230)
                 PictureInPictureHub.shared.update()      // Picture in Picture's offer (#291)
             }
@@ -296,7 +301,9 @@ final class StreamClient: ObservableObject {
     /// When this connection became ready (a remote one: its first window list, since with TLS 1.3
     /// the device is ready before the Mac has judged its certificate); nil while disconnected. The
     /// panel gives the first state two seconds before it calls the Mac an older one.
-    @Published var connectedAt: Date?
+    @Published var connectedAt: Date? {
+        didSet { if connectedAt != oldValue { onSharedKeyboardInputInvalidated?() } }
+    }
     /// The next pick's token: strictly increasing for the life of the process, never reset, so an
     /// answer can never be taken for one to an earlier connection's pick.
     private var settingsToken = 1
@@ -969,7 +976,9 @@ final class StreamClient: ObservableObject {
     /// "Display 2 of 3, DELL U2723QE" and its tap's kind 47. Nil from a Mac before them, with one stop and
     /// while the Mac is locked. Cleared with the session.
     @Published var hostDesktopDisplays: Int?
-    @Published var hostDesktopDisplay: Int?
+    @Published var hostDesktopDisplay: Int? {
+        didSet { if active == .desktop && hostDesktopDisplay != oldValue { onSharedKeyboardInputInvalidated?() } }
+    }
     @Published var hostDesktopDisplayNames: [String]?
     /// This device's own step (kind 47) waits for the Mac's list that shows where it landed, which VoiceOver
     /// then says ("Display 2 of 3, DELL U2723QE"): the stop shown when the tap went out, and when. Another
@@ -1104,7 +1113,7 @@ final class StreamClient: ObservableObject {
 
     // Pointer-move coalescing, all touched on `queue` only.
     private static let moveInterval = 0.008   // 125 Hz ceiling; a Pencil can report at 120+ Hz
-    private var pendingMove: InputEvent?
+    private var pendingMove: (event: InputEvent, connection: NWConnection?)?
     private var lastMoveAt = 0.0              // CACurrentMediaTime
     private var moveFlushScheduled = false
 
@@ -3523,6 +3532,7 @@ final class StreamClient: ObservableObject {
     /// the ask: its picture is the keyframe kept, 300 ms later.
     func disconnect() {
         guard freshPictureWait == nil else { return }
+        onSharedKeyboardInputInvalidated?()
         switch freshPictureOnLeaving() {
         case .stored:
             finishDisconnect()
@@ -3883,6 +3893,7 @@ final class StreamClient: ObservableObject {
         noteAction()
         choicesSent += 1
         desktopStepSentFrom = (hostDesktopDisplay, Date())
+        onSharedKeyboardInputInvalidated?()
         sendAfterInput(.nextDisplay, Data())
     }
 
@@ -3912,6 +3923,7 @@ final class StreamClient: ObservableObject {
     /// is not the person's doing.
     private func request(_ source: StreamSource, preserveDesktopOnHost host: String? = nil) {
         choicesSent += 1
+        onSharedKeyboardInputInvalidated?()
         onCaretMayMove?()   // the Mac raises what it picks: its caret is in another window
         let payload = host.map { Wire.encode(SelectSourceRequest(source: source, preserveDesktopOnHost: $0)) }
             ?? Wire.encode(source)
@@ -4006,6 +4018,7 @@ final class StreamClient: ObservableObject {
     /// Ask the host to launch an installed app; the host selects its first window itself.
     func launch(bundleID: String) {
         noteAction()
+        onSharedKeyboardInputInvalidated?()
         choicesSent += 1   // the host picks the launched app's window: a choice, like a pick
         onCaretMayMove?()
         sendAfterInput(.launchApp, Wire.encode(LaunchApp(bundleID: bundleID)))
@@ -4021,7 +4034,7 @@ final class StreamClient: ObservableObject {
     /// Nothing else is ever dropped, and a down/up/scroll/text/key first flushes any move still
     /// waiting, so the cursor is always where it should be before the button goes down.
     /// Any client → host message. Extensions (viewport, client stats) use this; frames never go this way.
-    func send(_ kind: StreamMessageKind, payload: Data) {
+    func send(_ kind: StreamMessageKind, payload: Data, on expected: NWConnection? = nil) {
         let message = StreamMessage(kind: kind, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: payload)
         #if DEBUG
         // Only the layout harness's isolated mock installs this receiver. Its messages never reach a connection.
@@ -4030,14 +4043,23 @@ final class StreamClient: ObservableObject {
             return
         }
         #endif
-        link.send(message.serialized())
+        link.send(message.serialized(), on: expected)
     }
 
     func sendInput(_ event: InputEvent) { sendInput(event, byPerson: true) }
 
+    /// Shared keyboard releases and delayed moves belong to the connection that accepted the hold.
+    /// The host releases its buttons when that connection closes.
+    func sendSharedKeyboardInput(_ event: InputEvent) {
+        if let connection { sendInput(event, byPerson: true, on: connection); return }
+        #if DEBUG
+        if keyboardCheck != nil { sendInput(event, byPerson: true) }
+        #endif
+    }
+
     /// `byPerson` false: the device's own input (its pointer's move to a new frame's middle), which
     /// the device's auto-lock hold does not count as the person's use.
-    private func sendInput(_ event: InputEvent, byPerson: Bool) {
+    private func sendInput(_ event: InputEvent, byPerson: Bool, on expected: NWConnection? = nil) {
         // Every input passes here, a hover and a flick's coast included: the tour's rule counts it
         // as something happening (StreamScreen.considerTour).
         lastInputAt = ProcessInfo.processInfo.systemUptime
@@ -4057,12 +4079,13 @@ final class StreamClient: ObservableObject {
         #endif
         queue.async { [weak self] in
             guard let self else { return }
+            if let expected, self.connection !== expected { return }
             // Every input hands this device the pointer, coalesced moves included, here where the
             // Mac's reports are judged, so none can slip between an input and its count.
             self.pointerNoteSent(event)
             guard case .pointer(.move, _, _) = event else {
                 self.flushPendingMove()
-                self.send(.input, Wire.encode(event))
+                self.send(.input, payload: Wire.encode(event), on: expected)
                 return
             }
             let now = CACurrentMediaTime()
@@ -4070,9 +4093,9 @@ final class StreamClient: ObservableObject {
             if now >= due {
                 self.pendingMove = nil
                 self.lastMoveAt = now
-                self.send(.input, Wire.encode(event))
+                self.send(.input, payload: Wire.encode(event), on: expected)
             } else {
-                self.pendingMove = event   // replaces any older pending move
+                self.pendingMove = (event, expected)   // replaces any older pending move
                 if !self.moveFlushScheduled {
                     self.moveFlushScheduled = true
                     self.queue.asyncAfter(deadline: .now() + (due - now)) { [weak self] in
@@ -4139,7 +4162,7 @@ final class StreamClient: ObservableObject {
         guard let move = pendingMove else { return }
         pendingMove = nil
         lastMoveAt = CACurrentMediaTime()
-        send(.input, Wire.encode(move))
+        send(.input, payload: Wire.encode(move.event), on: move.connection)
     }
 
     private func send(_ kind: StreamMessageKind, _ payload: Data) {

@@ -46,10 +46,10 @@ final class SharedKeyboardCheck {
         lock.unlock()
     }
 
-    @MainActor func start(on surface: SharedKeyboardSurface, queue: DispatchQueue) {
+    @MainActor func start(on surface: SharedKeyboardSurface, client: StreamClient) {
         guard !started else { return }
         started = true
-        Task { @MainActor in await run(surface, queue: queue) }
+        Task { @MainActor in await run(surface, client: client) }
     }
 
     private struct MissingCap: Error { let name: String }
@@ -61,14 +61,24 @@ final class SharedKeyboardCheck {
         override func location(in view: UIView?) -> CGPoint { point }
     }
 
-    @MainActor private func run(_ view: SharedKeyboardSurface, queue: DispatchQueue) async {
+    @MainActor private func run(_ view: SharedKeyboardSurface, client: StreamClient) async {
         var results: [Result] = []
         var errorMessage: String?
-        func point(_ name: String) throws -> CGPoint {
-            guard let cap = view.subviews.first(where: { $0.accessibilityIdentifier == "shared-key-" + name }),
+        func button(_ name: String) throws -> UIButton {
+            guard let cap = view.subviews.first(where: { $0.accessibilityIdentifier == "shared-key-" + name }) as? UIButton,
                   view.window != nil, !cap.bounds.isEmpty else { throw MissingCap(name: name) }
+            return cap
+        }
+        func point(_ name: String) throws -> CGPoint {
+            let cap = try button(name)
             return CGPoint(x: cap.frame.midX, y: cap.frame.midY)
         }
+        func dragStatusVisible() -> Bool {
+            view.layoutIfNeeded()
+            guard let status = view.subviews.first(where: { $0.accessibilityIdentifier == "shared-drag-status" }) else { return false }
+            return !status.isHidden && !status.bounds.isEmpty && status.accessibilityLabel?.hasPrefix("Dragging.") == true
+        }
+        func keyFrames() -> [CGRect] { view.subviews.compactMap { ($0 as? UIButton)?.frame } }
         func down(_ name: String) throws -> Contact {
             let touch = Contact()
             touch.point = try point(name)
@@ -85,6 +95,7 @@ final class SharedKeyboardCheck {
         func drainInput() async {
             // Wait for all preceding input blocks to run, then for the pending 8 ms move flush.
             await withCheckedContinuation { done in
+                let queue = client.queue
                 queue.async { queue.asyncAfter(deadline: .now() + 0.025) { done.resume() } }
             }
         }
@@ -92,6 +103,18 @@ final class SharedKeyboardCheck {
             await drainInput()
             let (batch, valid) = take()
             results.append(Result(name: name, passed: valid && accepts(batch), inputs: batch))
+        }
+        func actions(_ events: [InputEvent]) -> [PointerAction] {
+            events.compactMap { event in
+                if case .pointer(let action, _, _) = event { return action }
+                return nil
+            }
+        }
+        func canceledDrag(_ events: [InputEvent], after prefix: [PointerAction]) -> Bool {
+            guard events.count == prefix.count + 3,
+                  events[prefix.count] == .key(hidUsage: 0x29, down: true, modifiers: 0),
+                  events[prefix.count + 1] == .key(hidUsage: 0x29, down: false, modifiers: 0) else { return false }
+            return actions(events) == prefix + [.leftUp]
         }
         do {
             for _ in 0..<60 {
@@ -118,17 +141,18 @@ final class SharedKeyboardCheck {
             }
 
             let primary = try down("Primary click")
+            let beforeDrag = !dragStatusVisible()
             let drag = try down("a")
             try move(drag, to: "l")
+            let duringDrag = dragStatusVisible()
             up(drag)
+            let afterMotion = dragStatusVisible()
             up(primary)
+            let afterDrag = !dragStatusVisible()
             try tap("Secondary click")
             await check("Drag and secondary click") { events in
-                let actions: [PointerAction] = events.compactMap { event in
-                    if case .pointer(let action, _, _) = event { return action }
-                    return nil
-                }
-                return actions == [.leftDown, .move, .leftUp, .rightDown, .rightUp] && events.count == 5
+                beforeDrag && duringDrag && afterMotion && afterDrag
+                    && actions(events) == [.leftDown, .move, .leftUp, .rightDown, .rightUp] && events.count == 5
             }
 
             let first = try down("r"), second = try down("t")
@@ -159,11 +183,63 @@ final class SharedKeyboardCheck {
                 return events.contains(.key(hidUsage: 0xE1, down: false, modifiers: 0))
                     && events.contains { if case .pointer(.leftUp, _, _) = $0 { return true }; return false }
             }
+
+            let idleFrames = keyFrames()
+            let dragButton = try button("Drag")
+            let secondaryButton = try button("Secondary click")
+            let idleControls = dragButton.currentTitle == "Drag" && secondaryButton.currentTitle == "Right click"
+            try tap("Drag")
+            let latchVisible = dragStatusVisible() && dragButton.currentTitle == "Drop"
+                && secondaryButton.currentTitle == "Cancel" && keyFrames() == idleFrames
+            try tap("q")
+            try tap("Primary click")
+            let stroke = try down("d")
+            try move(stroke, to: "j")
+            up(stroke)
+            try tap("Drag")
+            await check("One-finger drag and drop keep the deck in place") { events in
+                idleControls && latchVisible && !dragStatusVisible() && keyFrames() == idleFrames
+                    && dragButton.currentTitle == "Drag" && secondaryButton.currentTitle == "Right click"
+                    && actions(events) == [.leftDown, .move, .leftUp] && events.count == 3
+            }
+
+            let primaryButton = try button("Primary click")
+            func perform(_ name: String) -> Bool {
+                guard let action = primaryButton.accessibilityCustomActions?.first(where: { $0.name == name }) else { return false }
+                return action.actionHandler?(action) ?? false
+            }
+            let canStart = perform("Start drag")
+            let announced = primaryButton.accessibilityValue == "Dragging" && dragButton.accessibilityLabel == "Drop"
+                && secondaryButton.accessibilityLabel == "Cancel drag"
+                && primaryButton.accessibilityCustomActions?.contains(where: { $0.name == "Drop" }) == true
+            let canMove = perform("Move pointer right")
+            try tap("Secondary click") // The same cap now reads Cancel.
+            await check("Assistive drag cancels before releasing the button") { events in
+                canStart && announced && canMove && !dragStatusVisible() && primaryButton.accessibilityValue == nil
+                    && canceledDrag(events, after: [.leftDown, .move])
+            }
+
+            try tap("Drag")
+            let previousSource = client.active
+            client.active = previousSource == .desktop ? .none : .desktop
+            client.active = previousSource
+            await check("Source change cancels the old drag") { events in
+                !dragStatusVisible() && canceledDrag(events, after: [.leftDown])
+            }
+
+            try tap("Drag")
+            await drainInput()
+            client.connectedAt = Date()
+            view.bind(client, active: true)
+            try tap("Primary click")
+            await check("Replacement connection receives no stale release") { events in
+                !dragStatusVisible() && actions(events) == [.leftDown, .leftDown, .leftUp] && events.count == 3
+            }
         } catch { errorMessage = String(describing: error) }
 
         collect(false)
         let runID = UserDefaults.standard.string(forKey: "SillKeyboardCheckRun").flatMap(UUID.init(uuidString:)) ?? UUID()
-        let receipt = Receipt(runID: runID, passed: results.count == 6 && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
+        let receipt = Receipt(runID: runID, passed: results.count == 10 && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
         do {
             let url = URL.cachesDirectory.appending(path: "SillSharedKeyboardCheck.json")
             try JSONEncoder().encode(receipt).write(to: url, options: .atomic)

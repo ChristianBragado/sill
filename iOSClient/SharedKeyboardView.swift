@@ -45,14 +45,16 @@ final class SharedKeyboardSurface: UIView {
     private var cursor = PadCursor()
     private var scrollFactor: CGFloat = 1
     private var held: KeyModifiers = []
-    private var accessibleModifiers: KeyModifiers = []
-    private var accessibleDrag = false
     private var numbers = false
     private var rows: [[Cap]] = []
     private var buttons: [Target: UIButton] = [:]
     private var hitZones: [(CGRect, Target)] = []
     private let hint = UILabel()
     private let extraPad = UIView()
+    private let dragBadge = UIView()
+    private let dragIcon = UIImageView(image: UIImage(systemName: "lock.fill"))
+    private let dragLabel = UILabel()
+    private var presentedPrimary: SharedKeyboardGestures.Primary?
     private var previousSize = CGSize.zero
     private static let page = "symbols"
 
@@ -73,6 +75,21 @@ final class SharedKeyboardSurface: UIView {
         hint.textAlignment = .center
         hint.textColor = UIColor(Palette.muted)
         addSubview(hint)
+        dragBadge.accessibilityIdentifier = "shared-drag-status"
+        dragBadge.isAccessibilityElement = true
+        dragBadge.accessibilityTraits = .staticText
+        dragBadge.backgroundColor = UIColor(Palette.controlOpen)
+        dragBadge.layer.borderWidth = 1
+        dragBadge.layer.borderColor = UIColor(Palette.accent).withAlphaComponent(0.65).cgColor
+        dragIcon.contentMode = .scaleAspectFit
+        dragIcon.tintColor = UIColor(Palette.accent)
+        dragBadge.addSubview(dragIcon)
+        dragLabel.font = .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold)
+        dragLabel.textColor = UIColor(Palette.text)
+        dragLabel.adjustsFontSizeToFitWidth = true
+        dragLabel.minimumScaleFactor = 0.7
+        dragBadge.addSubview(dragLabel)
+        addSubview(dragBadge)
         buildKeys()
         NotificationCenter.default.addObserver(self, selector: #selector(cancelInput),
                                                name: UIApplication.willResignActiveNotification, object: nil)
@@ -86,13 +103,14 @@ final class SharedKeyboardSurface: UIView {
             self.client = client
             session = client.connectedAt
             cursor = PadCursor()
+            client.onSharedKeyboardInputInvalidated = { [weak self] in self?.cancelInput() }
         }
         if !active && self.active { cancelInput() }
         self.active = active
         isUserInteractionEnabled = active
         accessibilityElementsHidden = !active
         #if DEBUG
-        if active { client.keyboardCheck?.start(on: self, queue: client.queue) }
+        if active { client.keyboardCheck?.start(on: self, client: client) }
         #endif
     }
 
@@ -103,11 +121,8 @@ final class SharedKeyboardSurface: UIView {
 
     @objc func cancelInput() {
         apply(model.cancelAll())
-        if accessibleDrag { pointer(.leftUp) }
-        accessibleDrag = false
-        releaseAccessibleModifiers()
         ids.removeAll()
-        client?.trackpadFingers(0)
+        currentClient?.trackpadFingers(0)
         refreshCaps()
     }
 
@@ -130,7 +145,8 @@ final class SharedKeyboardSurface: UIView {
              modifier(0xE0, "⌃", "Control"), modifier(0xE2, "⌥", "Option"), modifier(0xE3, "⌘", "Command"),
              Cap(.key(" "), "space", label: "Space", weight: 3.5),
              Cap(.key("\n"), "↵", label: "Return", weight: 1.6, symbol: "return")],
-            [Cap(.primary, "Click", label: "Primary click"), Cap(.secondary, "Right click", label: "Secondary click")]
+            [Cap(.primary, "Click", label: "Primary click"), Cap(.drag, "Drag"),
+             Cap(.secondary, "Right click", label: "Secondary click")]
         ]
         for button in buttons.values { button.removeFromSuperview() }
         buttons.removeAll()
@@ -153,29 +169,26 @@ final class SharedKeyboardSurface: UIView {
                 button.accessibilityHint = "Activate to apply to the next key or click."
             case .primary:
                 button.accessibilityTraits = .button
-                button.accessibilityHint = "Hold while sliding another finger to drag."
-                button.accessibilityCustomActions = pointerActions()
-            case .secondary:
+            case .drag, .secondary:
                 button.accessibilityTraits = .button
-                button.accessibilityCustomActions = [.init(name: "Scroll up") { [weak self] _ in self?.accessScroll(-1) ?? false },
-                                                     .init(name: "Scroll down") { [weak self] _ in self?.accessScroll(1) ?? false }]
             default: break
             }
             addSubview(button)
             buttons[cap.target] = button
         }
+        presentedPrimary = nil
         refreshCaps()
-        let ordered = rows.joined().compactMap { buttons[$0.target] }
-        accessibilityElements = (ordered as [UIView]) + [hint]
         setNeedsLayout()
     }
 
     private func refreshCaps() {
         let shift = held.contains(.shift)
+        let primary = model.primary
+        let highlights = model.highlighted
         for cap in rows.joined() {
             guard let button = buttons[cap.target] else { continue }
             var title = cap.title
-            var selected = model.highlighted.contains(cap.target)
+            var selected = highlights.contains(cap.target)
             var special = true
             switch cap.target {
             case .key(let key) where key.count == 1 && key != " " && key != "\n" && key != "\u{8}":
@@ -185,15 +198,49 @@ final class SharedKeyboardSurface: UIView {
             case .modifier(let usage):
                 selected = KeyModifiers.flag(forKey: usage).map { held.contains($0) } ?? false
                 button.accessibilityValue = selected ? "On" : "Off"
-            case .primary: selected = selected || accessibleDrag
+            case .primary:
+                selected = primary == .pressed || primary == .dragging
+            case .drag:
+                if primary == .latched { title = "Drop"; selected = true }
+            case .secondary where primary.showsDrag:
+                title = "Cancel"
+                selected = highlights.contains(.cancel)
             default: break
             }
             if cap.symbol == nil { button.setTitle(title, for: .normal) }
             let ink = selected ? UIColor.black : UIColor(Palette.text)
-            button.setTitleColor(ink, for: .normal)
+            let inactive = (cap.target == .drag && (primary == .pressed || primary == .dragging))
+                || (cap.target == .primary && primary == .latched) || (cap.target == .secondary && primary == .pressed)
+            button.setTitleColor(inactive ? UIColor(Palette.muted) : ink, for: .normal)
             button.tintColor = ink
             button.backgroundColor = selected ? UIColor(Palette.accent) : UIColor(special ? Palette.control : Palette.thumbTitleBar)
         }
+        if presentedPrimary != primary { presentDrag(primary) }
+    }
+
+    private func presentDrag(_ primary: SharedKeyboardGestures.Primary) {
+        presentedPrimary = primary
+        let dragging = primary.showsDrag
+        let latched = primary == .latched
+        hint.isHidden = dragging
+        dragBadge.isHidden = !dragging
+        dragLabel.text = latched ? "Dragging · Slide on the keys" : "Dragging · Release Click to drop"
+        dragBadge.accessibilityLabel = latched ? "Dragging. Slide on the keys, drop or cancel." : "Dragging. Release Click to drop."
+
+        buttons[.primary]?.accessibilityValue = dragging ? "Dragging" : nil
+        buttons[.primary]?.accessibilityHint = latched ? "Use the pointer actions to move while dragging." : "Hold while sliding another finger to drag."
+        buttons[.primary]?.accessibilityCustomActions = pointerActions()
+        buttons[.drag]?.accessibilityLabel = latched ? "Drop" : "Drag"
+        buttons[.drag]?.accessibilityTraits = primary.isDown && !latched ? [.button, .notEnabled] : .button
+        buttons[.drag]?.accessibilityHint = latched ? "Release the Mac mouse button." : "Hold the Mac mouse button so you can drag with one finger."
+        buttons[.secondary]?.accessibilityLabel = dragging ? "Cancel drag" : "Secondary click"
+        buttons[.secondary]?.accessibilityCustomActions = primary.isDown ? [] : [
+            .init(name: "Scroll up") { [weak self] _ in self?.accessScroll(-1) ?? false },
+            .init(name: "Scroll down") { [weak self] _ in self?.accessScroll(1) ?? false }
+        ]
+        let ordered = rows.joined().compactMap { buttons[$0.target] }
+        accessibilityElements = (ordered as [UIView]) + [dragging ? dragBadge : hint]
+        setNeedsLayout()
     }
 
     override func layoutSubviews() {
@@ -214,6 +261,13 @@ final class SharedKeyboardSurface: UIView {
         extraPad.frame = CGRect(x: 2, y: 2, width: max(0, bounds.width - 4), height: max(0, spare - 6))
         hint.frame = CGRect(x: 0, y: hasWell ? (spare - hintHeight) / 2 : bounds.height - hintHeight,
                             width: bounds.width, height: hintHeight)
+        let badgeWidth = min(max(0, hint.bounds.width - 8), dragLabel.intrinsicContentSize.width + 46)
+        dragBadge.frame = CGRect(x: hint.frame.midX - badgeWidth / 2, y: hint.frame.minY,
+                                 width: badgeWidth, height: hintHeight)
+        dragBadge.layer.cornerRadius = hintHeight / 2
+        let iconSize = min(11, hintHeight * 0.64)
+        dragIcon.frame = CGRect(x: 11, y: (hintHeight - iconSize) / 2, width: iconSize, height: iconSize)
+        dragLabel.frame = CGRect(x: 27, y: 0, width: max(0, badgeWidth - 38), height: hintHeight)
         for (i, row) in rows.enumerated() {
             let inset: CGFloat = i == 1 ? bounds.width * 0.042 : 0
             let unit = (bounds.width - 2 * inset) / row.reduce(0) { $0 + $1.weight }
@@ -250,7 +304,8 @@ final class SharedKeyboardSurface: UIView {
         if ids.isEmpty { adoptAnchor() }
         let landings = touches.map { touch in
             let point = touch.location(in: self)
-            let target = hitZones.first { $0.0.contains(point) }?.1 ?? .surface
+            let cap = hitZones.first { $0.0.contains(point) }?.1 ?? .surface
+            let target = cap == .secondary && model.primary.showsDrag ? .cancel : cap
             return (touch, point, target)
         }.sorted { a, b in
             // All modifiers in one UIKit delivery must precede a simultaneous mouse down.
@@ -264,20 +319,21 @@ final class SharedKeyboardSurface: UIView {
             ids[ObjectIdentifier(touch)] = nextID
             apply(model.began(nextID, at: point, target: target))
         }
-        client?.trackpadFingers(ids.count)
+        currentClient?.trackpadFingers(ids.count)
         refreshCaps()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         let highlights = model.highlighted
+        let primary = model.primary
         apply(model.moved(locations(touches)))
-        if highlights != model.highlighted { refreshCaps() }
+        if highlights != model.highlighted || primary != model.primary { refreshCaps() }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         apply(model.ended(locations(touches)))
         for touch in touches { ids.removeValue(forKey: ObjectIdentifier(touch)) }
-        client?.trackpadFingers(ids.count)
+        currentClient?.trackpadFingers(ids.count)
         refreshCaps()
     }
 
@@ -290,6 +346,9 @@ final class SharedKeyboardSurface: UIView {
             case .modifier(let usage, let down): modifier(usage, down: down)
             case .primary(let down): pointer(down ? .leftDown : .leftUp)
             case .secondaryClick: pointer(.rightDown); pointer(.rightUp)
+            case .escape:
+                send(.key(hidUsage: 0x29, down: true, modifiers: 0))
+                send(.key(hidUsage: 0x29, down: false, modifiers: 0))
             case .pointer(let delta):
                 guard bounds.width > 0, bounds.height > 0 else { continue }
                 catchUp()
@@ -299,7 +358,7 @@ final class SharedKeyboardSurface: UIView {
             case .scrollBegan:
                 catchUp()
                 scrollFactor = CGFloat(ScrollDirection.factor(.pad, reversed: StreamClient.reverseScrollOn))
-                client?.setOwnPointer(cursor.cursor, from: .trackpad)
+                currentClient?.setOwnPointer(cursor.cursor, from: .trackpad)
                 send(.scrollGesture(.began, x: cursor.cursor.x, y: cursor.cursor.y))
             case .scroll(let delta):
                 guard bounds.width > 0, bounds.height > 0 else { continue }
@@ -322,72 +381,71 @@ final class SharedKeyboardSurface: UIView {
     }
 
     private func adoptAnchor() {
-        if let f = client?.pointerFeedState { cursor.adopt(anchor: f.anchor, reseeds: f.reseeds) }
+        if let f = currentClient?.pointerFeedState { cursor.adopt(anchor: f.anchor, reseeds: f.reseeds) }
     }
 
     private func catchUp() {
-        if let f = client?.pointerFeedState { cursor.catchUp(anchor: f.anchor, reseeds: f.reseeds) }
+        if let f = currentClient?.pointerFeedState { cursor.catchUp(anchor: f.anchor, reseeds: f.reseeds) }
     }
 
     private func pointer(_ action: PointerAction) {
+        guard let currentClient else { return }
         catchUp()
-        client?.setOwnPointer(cursor.cursor, from: .trackpad)
+        currentClient.setOwnPointer(cursor.cursor, from: .trackpad)
         send(.pointer(action, x: cursor.cursor.x, y: cursor.cursor.y))
     }
 
-    private func send(_ event: InputEvent) {
+    private var currentClient: StreamClient? {
         // On a lost connection the host releases every key and button for that peer.
         // A view leaving late must never apply its final ups to a replacement connection.
-        guard let client, client.connected, client.connectedAt == session else { return }
-        client.sendInput(event)
+        guard let client, client.connected, client.connectedAt == session else { return nil }
+        return client
     }
+
+    private func send(_ event: InputEvent) { currentClient?.sendSharedKeyboardInput(event) }
 
     // MARK: Assistive activation
 
-    private func activate(_ target: Target) {
-        guard active else { return }
+    @discardableResult
+    private func activate(_ target: Target) -> Bool {
+        guard active, currentClient != nil else { return false }
         adoptAnchor()
-        switch target {
-        case .modifier(let usage):
-            guard let flag = KeyModifiers.flag(forKey: usage) else { return }
-            let down = !accessibleModifiers.contains(flag)
-            if down { accessibleModifiers.insert(flag) } else { accessibleModifiers.remove(flag) }
-            modifier(usage, down: down)
-        case .key(let key):
-            keyReleased(key)
-            releaseAccessibleModifiers()
-        case .primary:
-            if accessibleDrag { pointer(.leftUp); accessibleDrag = false }
-            else { pointer(.leftDown); pointer(.leftUp) }
-            releaseAccessibleModifiers()
-        case .secondary: pointer(.rightDown); pointer(.rightUp); releaseAccessibleModifiers()
-        case .surface: break
-        }
+        let previous = model.primary
+        let action = target == .secondary && previous.showsDrag ? .cancel : target
+        let events = model.activate(action)
+        apply(events)
         refreshCaps()
-    }
-
-    private func releaseAccessibleModifiers() {
-        for key in accessibleModifiers.keys.reversed() { modifier(key.usage, down: false) }
-        accessibleModifiers = []
+        if UIAccessibility.isVoiceOverRunning && previous != model.primary {
+            let message = switch (previous, model.primary) {
+            case (_, .latched): "Dragging"
+            case (_, .idle) where action == .cancel: "Drag canceled"
+            case (.latched, .idle): "Dropped"
+            default: ""
+            }
+            if !message.isEmpty { UIAccessibility.post(notification: .announcement, argument: message) }
+        }
+        return !events.isEmpty
     }
 
     private func pointerActions() -> [UIAccessibilityCustomAction] {
-        var actions = [UIAccessibilityCustomAction(name: "Start or end drag") { [weak self] _ in
-            guard let self, self.active else { return false }
-            self.adoptAnchor()
-            self.accessibleDrag.toggle()
-            self.pointer(self.accessibleDrag ? .leftDown : .leftUp)
-            if !self.accessibleDrag { self.releaseAccessibleModifiers() }
-            self.refreshCaps()
-            return true
-        }]
+        var actions: [UIAccessibilityCustomAction] = []
+        if model.primary == .idle || model.primary == .latched {
+            actions.append(.init(name: model.primary == .latched ? "Drop" : "Start drag") { [weak self] _ in
+                self?.activate(.drag) ?? false
+            })
+        }
+        if model.primary.showsDrag {
+            actions.append(.init(name: "Cancel drag") { [weak self] _ in self?.activate(.cancel) ?? false })
+        }
         for (label, dx, dy) in [("Move pointer left", -1, 0), ("Move pointer right", 1, 0),
                                  ("Move pointer up", 0, -1), ("Move pointer down", 0, 1)] {
             actions.append(.init(name: label) { [weak self] _ in
-                guard let self, self.active else { return false }
+                guard let self, self.active, self.currentClient != nil else { return false }
                 self.adoptAnchor()
-                self.cursor.move(dx: Double(dx) * 0.03, dy: Double(dy) * 0.03)
-                self.pointer(.move)
+                let step = 0.03 / TrackpadSurface.travel
+                let delta = CGPoint(x: CGFloat(dx) * self.bounds.width * step, y: CGFloat(dy) * self.bounds.height * step)
+                self.apply(self.model.assistiveMove(delta))
+                self.refreshCaps()
                 return true
             })
         }
@@ -395,7 +453,7 @@ final class SharedKeyboardSurface: UIView {
     }
 
     private func accessScroll(_ direction: CGFloat) -> Bool {
-        guard active else { return false }
+        guard active, currentClient != nil, !model.primary.isDown else { return false }
         adoptAnchor()
         apply([.scrollBegan, .scroll(CGPoint(x: 0, y: direction * bounds.height * 0.35)), .scrollEnded])
         return true

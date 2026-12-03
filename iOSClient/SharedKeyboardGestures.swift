@@ -5,7 +5,7 @@ import CoreGraphics
 /// once at landing and submits each UIKit movement or lift callback as one batch in surface points.
 struct SharedKeyboardGestures {
     enum Target: Hashable {
-        case key(String), modifier(UInt16), primary, secondary, surface
+        case key(String), modifier(UInt16), primary, drag, secondary, cancel, surface
 
         fileprivate var tracksMotion: Bool {
             switch self {
@@ -18,6 +18,14 @@ struct SharedKeyboardGestures {
     enum Output: Equatable {
         case key(String), modifier(UInt16, down: Bool), primary(down: Bool), secondaryClick
         case pointer(CGPoint), scrollBegan, scroll(CGPoint), scrollEnded
+        case escape
+    }
+
+    enum Primary {
+        case idle, pressed, dragging, latched
+
+        var isDown: Bool { self != .idle }
+        var showsDrag: Bool { self == .dragging || self == .latched }
     }
 
     private struct Touch {
@@ -37,6 +45,8 @@ struct SharedKeyboardGestures {
     var travel: CGFloat = 8
     private var touches: [Int: Touch] = [:]
     private var motion = Motion.undecided
+    private var latchedModifiers: Set<UInt16> = []
+    private(set) var primary = Primary.idle
 
     var highlighted: Set<Target> {
         Set(touches.values.compactMap { $0.canTap && $0.target != .surface ? $0.target : nil })
@@ -45,12 +55,14 @@ struct SharedKeyboardGestures {
     private var motionIDs: [Int] {
         touches.compactMap { id, touch in touch.target.tracksMotion ? id : nil }.sorted()
     }
-    private var modifiers: Set<UInt16> {
+    private var physicalModifiers: Set<UInt16> {
         Set(touches.values.compactMap { touch in
             if case .modifier(let usage) = touch.target { return usage }
             return nil
         })
     }
+
+    private var modifiers: Set<UInt16> { physicalModifiers.union(latchedModifiers) }
 
     private func isHeld(_ target: Target) -> Bool {
         touches.values.contains { $0.target == target }
@@ -60,27 +72,31 @@ struct SharedKeyboardGestures {
     mutating func began(_ id: Int, at point: CGPoint, target: Target) -> [Output] {
         guard touches[id] == nil else { return [] }
         let alreadyHeld = isHeld(target)
-        let primaryHeld = isHeld(.primary)
         touches[id] = Touch(target: target, origin: point, position: point, pairOrigin: point,
                             modifiersAtLanding: modifiers)
 
         switch target {
         case .modifier(let usage):
-            return alreadyHeld ? [] : [.modifier(usage, down: true)]
+            return alreadyHeld || latchedModifiers.contains(usage) ? [] : [.modifier(usage, down: true)]
         case .primary:
-            guard !alreadyHeld else { return [] }
-            let end: [Output] = motion == .scroll ? [.scrollEnded] : []
-            suppressTaps(motionIDs)
-            if motionIDs.count > 1 { motion = .suppressed }
-            return end + [.primary(down: true)]
+            if primary == .latched { touches[id]?.canTap = false }
+            guard !primary.isDown else { return [] }
+            return beginPrimary(.pressed)
         case .secondary:
+            if primary.isDown { touches[id]?.canTap = false }
+            return []
+        case .drag:
+            if primary == .pressed || primary == .dragging { touches[id]?.canTap = false }
+            return []
+        case .cancel:
+            if !primary.showsDrag { touches[id]?.canTap = false }
             return []
         case .key, .surface:
             let ids = motionIDs
             if ids.count == 1 {
                 motion = .undecided
-                if primaryHeld { touches[id]?.canTap = false }
-            } else if motion == .scroll || motion == .suppressed || primaryHeld {
+                if primary.isDown { touches[id]?.canTap = false }
+            } else if motion == .scroll || motion == .suppressed || primary.isDown {
                 let end: [Output] = motion == .scroll ? [.scrollEnded] : []
                 suppressTaps(ids)
                 motion = .suppressed
@@ -109,7 +125,7 @@ struct SharedKeyboardGestures {
         for (id, point) in positions {
             guard var touch = touches[id] else { continue }
             touch.position = point
-            if touch.target == .secondary && delta(point, touch.origin).length >= travel {
+            if [.secondary, .drag, .cancel].contains(touch.target) && delta(point, touch.origin).length >= travel {
                 touch.canTap = false
             }
             touches[id] = touch
@@ -121,8 +137,9 @@ struct SharedKeyboardGestures {
             guard finger.position != previous[0] else { return [] }
             let fromOrigin = delta(finger.position, finger.origin)
             let step = motion == .pointer ? delta(finger.position, previous[0]) : fromOrigin
-            guard step != .zero, motion == .pointer || isHeld(.primary) || fromOrigin.length >= travel else { return [] }
+            guard step != .zero, motion == .pointer || primary.isDown || fromOrigin.length >= travel else { return [] }
             motion = .pointer
+            if primary == .pressed { primary = .dragging }
             suppressTaps(ids)
             return [.pointer(step)]
         }
@@ -157,6 +174,13 @@ struct SharedKeyboardGestures {
             out.append(.scrollEnded)
             motion = .suppressed
         }
+        if primary.showsDrag && ids.contains(where: { touches[$0]?.target == .cancel && touches[$0]?.canTap == true }) {
+            return out + cancelAll()
+        }
+        // Resolve the drag control before tap candidates so keys lifted in the same batch stay quiet.
+        if ids.contains(where: { touches[$0]?.target == .drag && touches[$0]?.canTap == true }) {
+            out += toggleDrag()
+        }
         for id in ids {
             let touch = touches[id]!
             guard touch.canTap else { continue }
@@ -168,14 +192,19 @@ struct SharedKeyboardGestures {
                 out += released.map { .modifier($0, down: true) }
                 out.append(.key(key))
                 out += released.reversed().map { .modifier($0, down: false) }
-            case .secondary: out.append(.secondaryClick)
+                out += releaseLatchedModifiers()
+            case .secondary where !primary.isDown:
+                out.append(.secondaryClick)
+                out += releaseLatchedModifiers()
             default: break
             }
         }
-        let hadPrimary = isHeld(.primary)
         let held = modifiers
         for id in ids { touches.removeValue(forKey: id) }
-        if hadPrimary && !isHeld(.primary) { out.append(.primary(down: false)) }
+        if (primary == .pressed || primary == .dragging)
+            && !touches.values.contains(where: { $0.target == .primary && $0.canTap }) {
+            out += endPrimary()
+        }
         out += held.subtracting(modifiers).sorted(by: >).map { .modifier($0, down: false) }
         let remaining = motionIDs
         if finishesMotionTouch && remaining.count == 2 && motion == .undecided {
@@ -196,11 +225,74 @@ struct SharedKeyboardGestures {
     /// Use on UIKit cancellation, loss of focus, a mode switch, or teardown. Later lifts are inert.
     mutating func cancelAll() -> [Output] {
         var out: [Output] = motion == .scroll ? [.scrollEnded] : []
-        if isHeld(.primary) { out.append(.primary(down: false)) }
-        out += modifiers.sorted(by: >).map { .modifier($0, down: false) }
+        let releaseModifiers = modifiers.sorted(by: >).map { Output.modifier($0, down: false) }
+        if primary.showsDrag {
+            out += releaseModifiers + [.escape, .primary(down: false)]
+        } else {
+            if primary.isDown { out.append(.primary(down: false)) }
+            out += releaseModifiers
+        }
+        primary = .idle
+        latchedModifiers.removeAll()
         touches.removeAll()
         motion = .undecided
         return out
+    }
+
+    /// UIKit accessibility activation uses the same held button and modifiers as touch input.
+    mutating func activate(_ target: Target) -> [Output] {
+        switch target {
+        case .modifier(let usage):
+            let wasDown = modifiers.contains(usage)
+            if !latchedModifiers.insert(usage).inserted { latchedModifiers.remove(usage) }
+            let down = modifiers.contains(usage)
+            return down == wasDown ? [] : [.modifier(usage, down: down)]
+        case .key(let key) where !primary.isDown:
+            return [.key(key)] + releaseLatchedModifiers()
+        case .primary where !primary.isDown:
+            return [.primary(down: true), .primary(down: false)] + releaseLatchedModifiers()
+        case .secondary where !primary.isDown:
+            return [.secondaryClick] + releaseLatchedModifiers()
+        case .drag:
+            return toggleDrag()
+        case .cancel where primary.showsDrag:
+            return cancelAll()
+        default:
+            return []
+        }
+    }
+
+    mutating func assistiveMove(_ delta: CGPoint) -> [Output] {
+        if primary == .pressed { primary = .dragging }
+        return [.pointer(delta)]
+    }
+
+    private mutating func toggleDrag() -> [Output] {
+        switch primary {
+        case .idle: return beginPrimary(.latched)
+        case .latched: return endPrimary()
+        case .pressed, .dragging: return []
+        }
+    }
+
+    private mutating func beginPrimary(_ state: Primary) -> [Output] {
+        let wasScrolling = motion == .scroll
+        suppressTaps(motionIDs)
+        for id in touches.keys where touches[id]?.target == .secondary { touches[id]?.canTap = false }
+        if motionIDs.count > 1 { motion = .suppressed }
+        primary = state
+        return wasScrolling ? [.scrollEnded, .primary(down: true)] : [.primary(down: true)]
+    }
+
+    private mutating func endPrimary() -> [Output] {
+        primary = .idle
+        return [.primary(down: false)] + releaseLatchedModifiers()
+    }
+
+    private mutating func releaseLatchedModifiers() -> [Output] {
+        let released = latchedModifiers.subtracting(physicalModifiers).sorted(by: >)
+        latchedModifiers.removeAll()
+        return released.map { .modifier($0, down: false) }
     }
 
     private mutating func suppressTaps(_ ids: [Int]) {

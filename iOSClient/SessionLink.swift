@@ -75,7 +75,7 @@ final class SessionLink {
     /// The session's connection has lost its path, and a move to another is under way.
     private var holding: Hold?
     /// What waits for the fences and the hold, in the order sent.
-    private var waiting: [Data] = []
+    private var waiting: [(data: Data, connection: NWConnection?)] = []
     /// The old connections of hand-overs whose fence is down, until what waited has gone out.
     private var fencedOff: [NWConnection] = []
     /// Input messages counted for the session's connection: those handed to it since it became the
@@ -99,21 +99,30 @@ final class SessionLink {
     private static func isInput(_ data: Data) -> Bool { data.first == 8 }
 
     /// The input messages among those waiting. Under the lock.
-    private var waitingInputs: Int { waiting.reduce(0) { $0 + (Self.isInput($1) ? 1 : 0) } }
+    private var waitingInputs: Int { waiting.reduce(0) { $0 + (Self.isInput($1.data) ? 1 : 0) } }
+
+    /// Start a connection's count with the messages it can actually receive. Shared keyboard
+    /// events tied to a previous connection go nowhere, including those queued during a hold.
+    private func switchConnection(to next: NWConnection?) {
+        waiting.removeAll { $0.connection != nil && $0.connection !== next }
+        current = next
+        inputs = waitingInputs
+    }
 
     /// The session's connection: the one read, and the one sent on outside a hand-over or a hold.
     /// Setting it leaves the fences and the hold alone; `dropHandOver` ends them.
     var connection: NWConnection? {
         get { lock.lock(); defer { lock.unlock() }; return current }
-        set { lock.lock(); current = newValue; inputs = waitingInputs; lock.unlock() }
+        set { lock.lock(); switchConnection(to: newValue); lock.unlock() }
     }
 
     /// One message to the Mac: on the session's connection, or kept, in order, while a fence or a
     /// hold stands.
-    func send(_ data: Data) {
+    func send(_ data: Data, on expected: NWConnection? = nil) {
         lock.lock(); defer { lock.unlock() }
+        if let expected, current !== expected { return }
         if !fences.isEmpty || holding != nil {
-            waiting.append(data)
+            waiting.append((data, expected))
             if Self.isInput(data) { inputs += 1 }
             return
         }
@@ -134,8 +143,7 @@ final class SessionLink {
     /// released, and until every earlier fence still up is down too.
     func handOver(from old: NWConnection, to new: NWConnection, fencePing: Data, nonce: Data) {
         lock.lock(); defer { lock.unlock() }
-        current = new
-        inputs = waitingInputs
+        switchConnection(to: new)
         fences.append(Fence(old: old, nonce: nonce))
         // Under the lock, as every send is: nothing can go out on `old` after this ping.
         old.send(content: fencePing, completion: .contentProcessed { _ in })
@@ -185,8 +193,7 @@ final class SessionLink {
     /// it is down. Nil when nothing was held.
     func adopt(_ new: NWConnection) -> Released? {
         lock.lock(); defer { lock.unlock() }
-        current = new
-        inputs = waitingInputs
+        switchConnection(to: new)
         guard let h = holding else { return nil }
         holding = nil
         return endedLocked(since: h.since)
@@ -211,7 +218,7 @@ final class SessionLink {
         }
         let out = waiting
         waiting = []
-        for data in out { current?.send(content: data, completion: .contentProcessed { _ in }) }
+        for message in out { current?.send(content: message.data, completion: .contentProcessed { _ in }) }
         let close = fencedOff
         fencedOff = []
         return Released(held: out.count, waiting: 0, clear: true, seconds: seconds, close: close)
