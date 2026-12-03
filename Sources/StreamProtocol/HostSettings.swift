@@ -178,6 +178,17 @@ public struct LinkReport: Codable, Hashable, Sendable {
     public var isBehind: Bool { state == Self.behind }
 }
 
+/// The actual dimensions of a fitted Mac display in logical points.
+public struct DesktopFitLogicalSize: Codable, Hashable, Sendable {
+    public var width: Int
+    public var height: Int
+
+    public init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+}
+
 /// Host → device (`.hostSettings`): on connect (right after the window list), whenever it changes,
 /// and, with `answering` set, as the reply to one device's `HostSettingsChange`. Each connection gets
 /// its own (`away`, `link` and `sessionPaired` are the connection's, and so are `settings.bitrate`
@@ -228,12 +239,14 @@ public struct HostSettingsState: Codable, Hashable, Sendable {
     public var desktopFitActive: Bool?
     /// The host's explanation when it cannot fit the desktop, or needs the user to take action.
     public var desktopFitNote: String?
+    /// Present only for the connection whose current fit request has started capture on the fitted display.
+    public var desktopFitLogicalSize: DesktopFitLogicalSize?
 
     public init(settings: StreamSettings, persistent: Bool, virtualDisplayAvailable: Bool,
                 virtualDisplayNote: String? = nil, softwareEncoder: Bool, stream: RunningStream? = nil,
                 answering: Int? = nil, away: AwayQuality? = nil, link: LinkReport? = nil, audioNote: String? = nil,
                 sessionPaired: Bool? = nil, supportsDesktopFit: Bool? = nil, desktopFitActive: Bool? = nil,
-                desktopFitNote: String? = nil) {
+                desktopFitNote: String? = nil, desktopFitLogicalSize: DesktopFitLogicalSize? = nil) {
         self.settings = settings; self.persistent = persistent
         self.virtualDisplayAvailable = virtualDisplayAvailable; self.virtualDisplayNote = virtualDisplayNote
         self.softwareEncoder = softwareEncoder; self.stream = stream; self.answering = answering
@@ -243,6 +256,7 @@ public struct HostSettingsState: Codable, Hashable, Sendable {
         self.supportsDesktopFit = supportsDesktopFit
         self.desktopFitActive = desktopFitActive
         self.desktopFitNote = desktopFitNote
+        self.desktopFitLogicalSize = desktopFitLogicalSize
     }
 }
 

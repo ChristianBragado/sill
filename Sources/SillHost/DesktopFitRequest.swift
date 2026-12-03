@@ -41,10 +41,25 @@ final class DesktopFitDebounce {
 final class DesktopFitPreparation<Device: Hashable> {
     let id: UUID
     let request: DesktopFitRequest<Device>
+    private var capturedLogicalSize: DesktopFitLogicalSize?
 
     init(id: UUID, request: DesktopFitRequest<Device>) {
         self.id = id
         self.request = request
+    }
+
+    func confirmCapture(size: CGSize?) {
+        guard let size, let width = Int(exactly: size.width), let height = Int(exactly: size.height),
+              width > 0, height > 0 else {
+            capturedLogicalSize = nil
+            return
+        }
+        capturedLogicalSize = DesktopFitLogicalSize(width: width, height: height)
+    }
+
+    func logicalSize(for device: Device, requested: DesktopFitRequest<Device>?) -> DesktopFitLogicalSize? {
+        guard request.owner == device, requested == request else { return nil }
+        return capturedLogicalSize
     }
 
     enum FailureAction { case ignore, restore, report }

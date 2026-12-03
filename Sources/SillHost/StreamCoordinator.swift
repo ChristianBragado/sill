@@ -1876,8 +1876,8 @@ package final class StreamCoordinator {
             settledFit = nil
             desktopFitNote = nil
             releaseDesktopFit()
-            publishSettings()
         }
+        publishSettings()
         fitDebounce.schedule(after: next == nil ? .zero : .milliseconds(180)) { [weak self] in
             guard let self, self.requestedFit == next else { return }
             self.settledFit = next
@@ -1905,6 +1905,7 @@ package final class StreamCoordinator {
         let released = desktopStage.release(session: session.id)
         fitRecoveryPending = !released || (!lockReading.locked && !desktopStage.recover())
         if fitRecoveryPending { print("Desktop fit: window recovery is still pending.") }
+        publishSettings()
     }
 
     /// During normal Quit the event loop stays alive until WindowServer verifies the restored windows.
@@ -1930,12 +1931,11 @@ package final class StreamCoordinator {
     private func failDesktopFit(_ preparation: FitPreparation, reason: String) {
         let action = preparation.failureAction(current: fitSession, requested: requestedFit)
         guard action != .ignore else { return }
-        releaseDesktopFit()
         if action == .report, !shuttingDown, !lockReading.locked {
             desktopFitNote = "Using the existing display. " + reason
             print("Desktop fit: " + reason)
-            publishSettings()
         }
+        releaseDesktopFit()
         Task { @MainActor in await self.reconcileDesktopFit() }
     }
 
@@ -1965,6 +1965,7 @@ package final class StreamCoordinator {
             stoppedDuringStart = true
             return
         }
+        // A replacement may keep the same owner and encoder dimensions. Clear the old size now.
         if streamShowsFit, let session = fitSession {
             failDesktopFit(session, reason: "Capture on the fitted display stopped.")
         } else {
@@ -2164,6 +2165,10 @@ package final class StreamCoordinator {
             if lockReading.locked, active != .none, !placeholderStreams || lockGate.offConsoleView { Task { @MainActor in await self.enforceLock() } }
         }
 
+        if streamShowsFit, let session = fitSession {
+            session.confirmCapture(size: nil)
+            publishSettings()
+        }
         await capture.stop()
         await syntheticCapture.stop()
         await stillCapture.stop()
@@ -2710,6 +2715,9 @@ package final class StreamCoordinator {
         encoder = enc
         placeholderStreams = picture == .placeholder
         streamShowsFit = picture == .fittedDesktop
+        if streamShowsFit {
+            fitSession?.confirmCapture(size: desktopStage.captureRectOnScreen?.size)
+        }
         active = source
         streamDisplayScale = displayScale
         injector.displayScale = displayScale
@@ -2719,6 +2727,8 @@ package final class StreamCoordinator {
                                                   mbps: streamBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil || streamShowsFit,
                                                   softwareEncoder: useSoftwareEncoder)
         }
+        // An unchanged menu snapshot can still confirm a different logical display size.
+        if streamShowsFit { publishSettings() }
         // Frames can reach the encoder while `capture.start` is still awaiting, so its watchdog
         // may already have fired, and that report was ignored (no current encoder yet).
         if enc.isDead { Task { @MainActor in await self.encoderHung(enc) } }
@@ -3959,7 +3969,9 @@ package final class StreamCoordinator {
                                  sessionPaired: sessionPaired(id),
                                  supportsDesktopFit: appKitLoop && !synthetic,
                                  desktopFitActive: streamShowsFit && fitSession?.request.owner == id,
-                                 desktopFitNote: desktopFitNote)
+                                 desktopFitNote: desktopFitNote,
+                                 desktopFitLogicalSize: streamShowsFit && !lockReading.locked
+                                     ? fitSession?.logicalSize(for: id, requested: requestedFit) : nil)
     }
 
     /// Whether connection `id`'s key is on this Mac's trust list now, as the status snapshot lists it
