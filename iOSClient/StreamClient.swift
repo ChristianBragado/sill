@@ -277,6 +277,12 @@ final class StreamClient: ObservableObject {
     @Published var icons: [String: UIImage] = [:]      // by bundle ID
     @Published var apps: [AppInfo] = []                // installed apps, for "All apps"
 
+    /// Desktop reports its source only. Its frontmost window can also change at the Mac.
+    var focusedCatalogWindowID: UInt32? {
+        guard !macLocked, case .window(let id) = active, windows.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+
     // The Mac's streaming settings (kinds 16 and 17; see the Host settings section below and
     // HostSettingsLedger.swift). Published on main.
     /// What the Settings panel shows: the Mac's last state on this connection with this device's
@@ -3856,6 +3862,14 @@ final class StreamClient: ObservableObject {
         request(source)
     }
 
+    /// Ask the Mac to keep showing Desktop when the chosen window is on that display.
+    func showCatalogWindow(_ id: UInt32) {
+        guard windows.contains(where: { $0.id == id }) else { return }
+        noteAction()
+        let host = active == .desktop && !macLocked ? sessionHost : nil
+        request(.window(id), preserveDesktopOnHost: host)
+    }
+
     /// The Desktop button: while the Desktop streams on a Mac with two stops or more, the Mac's next stop
     /// (kind 47, DesktopDisplays); else the Desktop picked, as before, which shows the stop the Mac keeps.
     /// Only the button: this device's own Desktop requests and a gesture's go through `select`, so nothing
@@ -3896,10 +3910,12 @@ final class StreamClient: ObservableObject {
     /// Asks the host to stream this source: the person's pick (`select`), or this device's own
     /// request (the Desktop on a connection's first list, a pick made again after a move), which
     /// is not the person's doing.
-    private func request(_ source: StreamSource) {
+    private func request(_ source: StreamSource, preserveDesktopOnHost host: String? = nil) {
         choicesSent += 1
         onCaretMayMove?()   // the Mac raises what it picks: its caret is in another window
-        sendAfterInput(.selectSource, Wire.encode(source))
+        let payload = host.map { Wire.encode(SelectSourceRequest(source: source, preserveDesktopOnHost: $0)) }
+            ?? Wire.encode(source)
+        sendAfterInput(.selectSource, payload)
         #if DEBUG
         // Layout harness (mock, no connection): show the pick locally so taps can be checked.
         if connection == nil { DispatchQueue.main.async { self.active = source } }

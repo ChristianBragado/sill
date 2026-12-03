@@ -1044,6 +1044,12 @@ final class StreamServer {
         }
     }
 
+    /// The live registry, including revocations that have yet to reach the main actor.
+    func serves(_ connection: NWConnection) -> Bool {
+        dispatchPrecondition(condition: .notOnQueue(queue))
+        return queue.sync { clients[ObjectIdentifier(connection)]?.revoked == false }
+    }
+
     /// On `queue`: from now on `client` gets broadcasts, ticks and the catalog. False, and the connection
     /// closed with the hold's goodbye, while new sessions are held.
     @discardableResult

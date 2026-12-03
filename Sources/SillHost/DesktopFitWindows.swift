@@ -127,14 +127,24 @@ struct DesktopFitWindows {
     func rows(onScreenOnly: Bool) -> [Row]? {
         let options: CGWindowListOption = onScreenOnly ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionAll, .excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return nil }
-        return list.compactMap { info in
-            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
-                  let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
-                  info[kCGWindowLayer as String] as? Int == 0,
-                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), !frame.isEmpty else { return nil }
-            return Row(id: id, pid: pid, frame: frame, onScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false)
-        }
+        return list.compactMap(Self.row)
+    }
+
+    /// Look up one catalog window again before acting. Covered windows are still on screen.
+    func visibleRow(_ id: CGWindowID, pid: pid_t) -> Row? {
+        guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let info = list.first, let row = Self.row(info), row.id == id, row.pid == pid, row.onScreen,
+              (info[kCGWindowAlpha as String] as? Double ?? 0) > 0 else { return nil }
+        return row
+    }
+
+    private static func row(_ info: [String: Any]) -> Row? {
+        guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+              let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+              info[kCGWindowLayer as String] as? Int == 0,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), !frame.isEmpty else { return nil }
+        return Row(id: id, pid: pid, frame: frame, onScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false)
     }
 
     /// Find the *exact* window, even if two TextEdit documents have the same title and frame.

@@ -648,5 +648,16 @@ check("text scale: not while the Desktop streams", !TextScale.selectable(streami
 check("text scale: not while nothing streams", !TextScale.selectable(streaming: .none))
 check("text scale: VoiceOver hears a dimmed Aa is for a window", TextScale.unavailableHint == "Available for a window.")
 
+let catalogPick = Wire.encode(SelectSourceRequest(source: aWindow, preserveDesktopOnHost: "launch-1"))
+check("catalog pick: older hosts decode the original source", Wire.decode(StreamSource.self, from: catalogPick) == aWindow)
+let decodedCatalogPick = Wire.decode(SelectSourceRequest.self, from: catalogPick)
+check("catalog pick: the new host decodes the original source and Desktop hint",
+      decodedCatalogPick?.source == aWindow && decodedCatalogPick?.preserveDesktopOnHost == "launch-1")
+check("catalog pick: newer hosts accept all original source selections",
+      [aWindow, .desktop, .none].allSatisfy { source in
+          guard let request = Wire.decode(SelectSourceRequest.self, from: Wire.encode(source)) else { return false }
+          return request.source == source && request.preserveDesktopOnHost == nil
+      })
+
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))

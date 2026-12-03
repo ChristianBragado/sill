@@ -1242,7 +1242,13 @@ package final class StreamCoordinator {
         deviceActive(passed?.waking == true ? .wakingPress : .message(message.kind, input), connection, reading: reading)
         switch message.kind {
         case .selectSource:
-            guard let source = Wire.decode(StreamSource.self, from: message.payload) else { return }
+            guard let request = Wire.decode(SelectSourceRequest.self, from: message.payload) else { return }
+            let source = request.source
+            if let host = request.preserveDesktopOnHost {
+                guard host == launchID, !reading.locked, case .window(let id) = source else { return }
+                await handleCatalogPick(id, from: connection)
+                return
+            }
             // A window picked comes forward on the Mac, which closes a view a gesture opened; the
             // Desktop picked (as a device does before a gesture made over a window) leaves it.
             if case .window = source { gestureChords.forget() }
@@ -2060,6 +2066,43 @@ package final class StreamCoordinator {
     }
 
     // MARK: Source switching
+
+    /// Focus a catalog window in the running Desktop capture. A window on another display still
+    /// uses the normal window stream. A stale row or a Desktop that changed during the request
+    /// leaves the current capture alone.
+    private func handleCatalogPick(_ id: CGWindowID, from connection: NWConnection) async {
+        guard !synthetic, active == .desktop, !switching, !shuttingDown, !placeholderStreams,
+              let display = desktopStreamDisplay, CGDisplayIsActive(display) != 0,
+              let pid = catalog.window(id: id)?.owningApplication?.processID,
+              let row = desktopStage.windows.visibleRow(id, pid: pid) else { return }
+        let frame = CGDisplayBounds(display)
+        guard !frame.isEmpty, canActOnCatalogPick(from: connection) else { return }
+        if row.frame.intersection(frame).isEmpty {
+            gestureChords.forget()
+            pendingLaunch = nil
+            await handlePick(.window(id))
+            return
+        }
+
+        // Match by CGWindowID before activating the app. A title or frame can match several windows.
+        // AX may block while the lock, connection, or target window changes outside the main actor.
+        guard let element = desktopStage.windows.exactElement(id, pid: pid),
+              let current = desktopStage.windows.visibleRow(id, pid: pid),
+              CGDisplayIsActive(display) != 0, !current.frame.intersection(CGDisplayBounds(display)).isEmpty,
+              canActOnCatalogPick(from: connection), activate(pid: pid),
+              canActOnCatalogPick(from: connection) else { return }
+        gestureChords.forget()
+        pendingLaunch = nil
+        if WindowSizer.raise(element) { Stats.shared.bump("win.raised") }
+        guard canActOnCatalogPick(from: connection) else { return }
+        WindowSizer.makeKey(element)
+        menuTargetChanged()
+    }
+
+    private func canActOnCatalogPick(from connection: NWConnection) -> Bool {
+        let id = ObjectIdentifier(connection)
+        return connections[id] === connection && !revoked.contains(id) && server.serves(connection) && lockAllowed.actsOnWindows
+    }
 
     /// A pick from a device's switcher, and one that waited out a restart (select's defer): one
     /// rule for both, so a queued pick is not lost to a select that starts before its Task runs.

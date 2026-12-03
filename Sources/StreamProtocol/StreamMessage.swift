@@ -12,7 +12,7 @@ public enum StreamMessageKind: UInt8 {
     case appIcon = 4         // ImageBlob: bundleID + PNG, once per app
     case appList = 5         // JSON [AppInfo]: installed apps for the drawer's "All apps"
     // Client → host
-    case selectSource = 6    // JSON StreamSource: what to stream
+    case selectSource = 6    // JSON StreamSource, with an optional SelectSourceRequest hint
     case launchApp = 7       // JSON LaunchApp: open an installed app; its first window gets selected
     case input = 8           // JSON InputEvent: pointer, scroll, text or key aimed at the streamed source (see Input.swift)
     case viewport = 9        // JSON Viewport: the client's stream panel size and wanted scale (see Viewport.swift)

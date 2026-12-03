@@ -7,6 +7,33 @@ public enum StreamSource: Codable, Hashable {
     case desktop          // one of the Mac's displays: the main one unless a device stepped to another (kind 47)
 }
 
+/// A catalog pick made while watching Desktop. The source stays at the top level so hosts that
+/// decode only StreamSource still pick the window. The optional host launch ID scopes the hint to
+/// the running Mac whose catalog the device used.
+public struct SelectSourceRequest: Codable {
+    public let source: StreamSource
+    public let preserveDesktopOnHost: String?
+
+    public init(source: StreamSource, preserveDesktopOnHost: String) {
+        self.source = source
+        self.preserveDesktopOnHost = preserveDesktopOnHost
+    }
+
+    private enum CodingKeys: String, CodingKey { case preserveDesktopOnHost }
+
+    public init(from decoder: Decoder) throws {
+        source = try StreamSource(from: decoder)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        preserveDesktopOnHost = try container.decodeIfPresent(String.self, forKey: .preserveDesktopOnHost)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try source.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(preserveDesktopOnHost, forKey: .preserveDesktopOnHost)
+    }
+}
+
 /// One on-screen Mac window, as the client sees it. WindowList order is stable: first seen first.
 public struct WindowInfo: Codable, Hashable, Identifiable {
     public var id: UInt32
