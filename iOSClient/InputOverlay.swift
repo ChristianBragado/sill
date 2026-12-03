@@ -556,6 +556,13 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             onEnd: { send(.scrollGesture(.momentumEnded, x: p.x, y: p.y)) })
     }
 
+    func setPointerInputEnabled(_ enabled: Bool) {
+        guard isUserInteractionEnabled != enabled else { return }
+        for gesture in gestureRecognizers ?? [] { gesture.isEnabled = enabled }
+        if !enabled { momentum.stop() }
+        isUserInteractionEnabled = enabled
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { momentum.stop(); releaseForwardedKeys(); commitComposition("left its window"); pencilTouching = false }
@@ -2072,6 +2079,7 @@ struct InputOverlay: UIViewRepresentable {
     /// view.
     var readZoom: (() -> StreamZoom)? = nil
     var writeZoom: ((StreamZoom) -> Void)? = nil
+    var acceptsPointerInput = true
 
     func makeUIView(context: Context) -> InputOverlayView {
         let view = InputOverlayView(frame: .zero)
@@ -2092,6 +2100,7 @@ struct InputOverlay: UIViewRepresentable {
         // Called straight from a UIKit text-input callback, never from inside a SwiftUI update,
         // so writing the binding here needs no hop.
         uiView.onModifiersConsumed = onModifiersConsumed
+        uiView.setPointerInputEnabled(acceptsPointerInput)
         proxy.onOwnChange = { shown in
             // Hops to the next runloop turn: resigning can happen inside a SwiftUI update
             // (a teardown, say), and writing the binding there is a "modifying state during

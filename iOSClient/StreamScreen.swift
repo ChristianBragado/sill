@@ -617,6 +617,9 @@ struct StreamScreen: View {
         // drawer or the pairing overlay opening or closing over it.
         .onChange(of: linkReportLine, initial: true) { _, _ in updateLinkLine() }
         .onChange(of: linkLineAllowed) { _, _ in updateLinkLine() }
+        .onChange(of: client.lockWhy) { _, why in
+            if why != nil && inputDeck != nil { drawerOpen = false }
+        }
         // The off-console view (docs/off-console-plan.md): VoiceOver hears what the picture is, once, as it comes.
         .onChange(of: client.lockView) { _, on in
             if on {
@@ -665,7 +668,7 @@ struct StreamScreen: View {
 
     /// The clipboard's chip shows where the link's line may, and not over a thumbnail's lights or the
     /// Aa ruler either (the Settings panel has its own Paste).
-    private var clipboardChipAllowed: Bool { linkLineAllowed && windowMenu == nil && !scaleOpen }
+    private var clipboardChipAllowed: Bool { linkLineAllowed && !menusOpen && windowMenu == nil && !scaleOpen }
 
     /// The chip itself on screen, not its note in its place: its time runs only then.
     private var clipboardChipOnScreen: Bool {
@@ -1413,25 +1416,44 @@ struct StreamScreen: View {
                          room: CGRect, preview: Bool = false) -> some View {
         if let mode = inputDeck, !hidden, !preview {
             SharedInputDeck(size: size, fold: posture.info(in: size), client: client,
-                            mode: mode, choose: { inputDeck = $0 },
+                            mode: mode, choose: { inputDeck = $0 }, drawerOpen: drawerOpen, menusOpen: menusOpen,
+                            openApps: openDeckApps, menusOpened: menusOpened, menusClosed: menusClosed,
                             systemKeyboard: {
                                 overlay.showSystemKeyboardOnJoin = true
                                 inputDeck = nil
                             }, close: { inputDeck = nil }) {
-                VStack(spacing: 0) {
-                    liveContentArea(bar: .compact, screen: size, hidden: false, room: .zero, bookPage: nil)
-                    if showsReading && isReadingCover(duo, posture: posture) {
-                        StreamReadingButton(client: client, zoom: zoom)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .padding(.horizontal, 8)
-                            .background(Color.black)
-                    }
-                }
+                deckPicture(size: size, readingCover: showsReading && isReadingCover(duo, posture: posture))
             }
         } else {
             ordinaryLayout(duo, size: size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden,
                            room: room, preview: preview)
         }
+    }
+
+    private func deckPicture(size: CGSize, readingCover: Bool) -> some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .bottomTrailing) {
+                liveContentArea(bar: .compact, screen: size, hidden: false, room: .zero, bookPage: nil, forDeck: true)
+                if !readingCover && !drawerOpen && pictureReady {
+                    StreamReadingButton(client: client, zoom: zoom, overviewOnly: true)
+                        .padding(14)
+                }
+            }
+            if readingCover {
+                StreamReadingButton(client: client, zoom: zoom)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 8)
+                    .background(Color.black)
+            }
+        }
+    }
+
+    private func openDeckApps() {
+        guard client.lockWhy == nil, !client.lockView else { return }
+        windowMenu = nil
+        scaleOpen = false
+        setSettings(false, restoreKeyboard: false)
+        withAnimation(.easeOut(duration: 0.18)) { drawerOpen = true }
     }
 
     private func openKeyboard() {
@@ -1894,7 +1916,8 @@ struct StreamScreen: View {
         }
     }
 
-    private func liveContentArea(bar: BarMetrics, screen: CGSize, hidden: Bool, room: CGRect, bookPage: CGFloat?) -> some View {
+    private func liveContentArea(bar: BarMetrics, screen: CGSize, hidden: Bool, room: CGRect, bookPage: CGFloat?,
+                                 forDeck: Bool = false) -> some View {
         // The fitted desktop and its input view share one uninterrupted page in the book pose.
         let foldInset = bookPage.map { max(0, screen.width - $0) } ?? 0
         return ZStack(alignment: .topLeading) {
@@ -1915,8 +1938,10 @@ struct StreamScreen: View {
                              sendGesture: { client.sendGesture($0, fingers: $1) },
                              macRepeatsKeys: { KeyTyping.macRepeats(keyRepeat: client.hostKeyRepeat) },
                              readZoom: { [zoom] in zoom.zoom },
-                             writeZoom: { [zoom] in zoom.set($0) })
+                             writeZoom: { [zoom] in zoom.set($0) },
+                             acceptsPointerInput: !forDeck || (!drawerOpen && !menusOpen))
             }
+            .accessibilityHidden(forDeck && drawerOpen)
             // Full screen's letterbox is black, as a film's; the panel's own grey otherwise.
             .background(hidden ? Color.black : Palette.panel)
             // A locked Mac: its cover over the picture (LockedMac), under the link's line.
@@ -1944,13 +1969,17 @@ struct StreamScreen: View {
                     .accessibilityHidden(true)
                     .transition(.opacity)
 
-                AppDrawer(client: client, drawerOpen: $drawerOpen)
-                    .frame(width: 380)
-                    .frame(maxHeight: .infinity)
-                    .padding(.leading, 22)
-                    .padding(.top, 8)
-                    .padding(.bottom, 14)
-                    .transition(.opacity)
+                // The overlay fits in the measured pane, including the narrower page in book posture.
+                GeometryReader { pane in
+                    let margin: CGFloat = forDeck ? 14 : 22
+                    AppDrawer(client: client, drawerOpen: $drawerOpen, movesAccessibilityFocus: forDeck)
+                        .frame(width: min(380, max(0, pane.size.width - 2 * margin)))
+                        .frame(maxHeight: .infinity)
+                        .padding(.horizontal, margin)
+                        .padding(.top, 8)
+                        .padding(.bottom, 14)
+                }
+                .transition(.opacity)
             }
 
             // The drawer's mirror on the trailing edge, its right side lined up with the Settings
@@ -2278,12 +2307,17 @@ struct StreamReadingButton: View {
     let client: StreamClient
     @ObservedObject var zoom: StreamZoomModel
     var barWidth: CGFloat?
+    var overviewOnly = false
 
     var body: some View {
+        if !overviewOnly || zoom.zoom.isZoomed { readingControl }
+    }
+
+    private var readingControl: some View {
         let overview = zoom.zoom.isZoomed
         let label = overview ? "Overview" : "Read"
         let symbol = overview ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-        Group {
+        return Group {
             if let barWidth {
                 BarButton(open: overview, width: barWidth, height: PhonePortraitLayout.buttonHeight,
                           radius: PortraitMetrics.phone.buttonRadius, accessibilityLabel: label,
@@ -2961,68 +2995,140 @@ struct AppIcon: View {
 
 // MARK: - App drawer
 
-private struct OpenApp: Identifiable {
-    let bundleID: String
-    let name: String
-    let windows: [WindowInfo]
-    var id: String { bundleID }
-}
-
 struct AppDrawer: View {
     @ObservedObject var client: StreamClient
     @Binding var drawerOpen: Bool
+    var movesAccessibilityFocus = false
     @State private var search = ""
-    /// The search field has the keyboard. Set only by DEBUG `-SillDrawerSearch` (ContentView's
-    /// contract); a tap focuses the field as before.
+    @State private var appID: String?
     @FocusState private var searchFocused: Bool
+    @AccessibilityFocusState private var headingFocused: Bool
+
+    private var catalog: AppDrawerCatalog {
+        AppDrawerCatalog(windows: client.windows, source: client.active, desktopFocus: client.focusedCatalogWindowID)
+    }
 
     var body: some View {
+        let catalog = catalog
+        let app = catalog.apps.first { $0.id == appID }
         VStack(spacing: 6) {
+            navigationTitle(app?.name ?? "Apps")
             if let why = client.lockWhy, !client.lockView {
-                // A locked Mac sends no windows, apps or icons (its LockPolicy, docs/locked-mac-plan.md),
-                // and launches nothing: one line where they would be.
+                // The locked Mac sends no app catalog and launches nothing.
                 lockedLine(why)
                 Spacer(minLength: 0)
             } else {
-                // The off-console view (docs/off-console-plan.md): what the picture is, above the open apps; nothing
-                // is launched then, so no All apps.
                 if client.lockView { viewLine }
-                searchField
+                if app == nil { searchField }
                 ScrollView {
                     VStack(spacing: 6) {
-                        if !openApps.isEmpty {
-                            header("Open now")
-                            ForEach(openApps) { app in
-                                DrawerRow(height: 50,
-                                          highlighted: app.bundleID == activeBundleID,
-                                          title: app.name,
-                                          trailing: app.windows.count == 1 ? "1 window" : "\(app.windows.count) windows",
-                                          action: { show(app) }) {
-                                    AppIcon(image: client.icons[app.bundleID], name: app.name,
-                                            size: 32, radius: 9, fontSize: 12)
-                                }
+                        if let app {
+                            ForEach(app.windows) { window in
+                                windowRow(window, current: window.id == catalog.currentWindowID)
                             }
-                        }
-                        if !closedApps.isEmpty, !client.lockView {
-                            header("All apps").padding(.top, 2)
-                            ForEach(closedApps) { app in
-                                DrawerRow(height: 46, highlighted: false, title: app.name, trailing: nil,
-                                          action: { client.launch(bundleID: app.bundleID) }) {
-                                    AppIcon(image: client.icons[app.bundleID], name: app.name,
-                                            size: 32, radius: 9, fontSize: 12)
-                                }
-                            }
+                        } else {
+                            appRows(catalog)
                         }
                     }
                 }
                 .scrollIndicators(.hidden)
             }
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Palette.bar))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
-            .strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+            .strokeBorder(Color.white.opacity(0.10), lineWidth: 1).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.65), radius: 30, x: 0, y: 24)
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape, backOrCancel)
+        .background(EscapeKey(action: backOrCancel))
+        .onAppear { if movesAccessibilityFocus { headingFocused = true } }
+        .onChange(of: app?.id) { _, id in
+            if id == nil { appID = nil }
+            headingFocused = true
+        }
+    }
+
+    private func navigationTitle(_ title: String) -> some View {
+        HStack(spacing: 4) {
+            if appID != nil {
+                Button(action: backOrCancel) {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.accent)
+                .accessibilityLabel("Back to apps")
+            }
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Palette.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused($headingFocused)
+            Button(action: cancel) {
+                Text("Cancel")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Palette.accent)
+        }
+        .padding(.leading, appID == nil ? 8 : 0)
+    }
+
+    @ViewBuilder private func appRows(_ catalog: AppDrawerCatalog) -> some View {
+        let openApps = catalog.apps.filter { matches($0.name) }
+        let closedApps = installedApps(excluding: Set(catalog.apps.map(\.id)))
+        if !openApps.isEmpty {
+            header("Open now")
+            ForEach(openApps) { app in
+                let current = app.windows.contains { $0.id == catalog.currentWindowID }
+                DrawerRow(height: 50, highlighted: current, title: app.name,
+                          trailing: app.windows.count == 1 ? "1 window" : "\(app.windows.count) windows",
+                          markedCurrent: current, discloses: app.windows.count > 1, action: { show(app) }) {
+                    AppIcon(image: client.icons[app.id], name: app.name, size: 32, radius: 9, fontSize: 12)
+                }
+                .accessibilityAddTraits(current ? .isSelected : [])
+                .accessibilityHint(app.windows.count > 1 ? "Choose a window." : "")
+            }
+        }
+        if !closedApps.isEmpty, !client.lockView {
+            header("All apps").padding(.top, 2)
+            ForEach(closedApps) { app in
+                DrawerRow(height: 46, highlighted: false, title: app.name, trailing: nil, action: {
+                    client.launch(bundleID: app.bundleID)
+                    cancel()
+                }) {
+                    AppIcon(image: client.icons[app.bundleID], name: app.name, size: 32, radius: 9, fontSize: 12)
+                }
+            }
+        }
+    }
+
+    private func windowRow(_ window: WindowInfo, current: Bool) -> some View {
+        let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return DrawerRow(height: 50, highlighted: current, title: title.isEmpty ? "Untitled window" : title,
+                         trailing: nil, markedCurrent: current, action: { select(window) }) {
+            Group {
+                if let preview = client.thumbnails[window.id] {
+                    Image(uiImage: preview).resizable().aspectRatio(contentMode: .fill)
+                } else {
+                    Image(systemName: "macwindow").foregroundStyle(Palette.muted)
+                }
+            }
+            .frame(width: 44, height: 30)
+            .background(Palette.control)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .accessibilityHidden(true)
+        }
+        .accessibilityAddTraits(current ? .isSelected : [])
+        .accessibilityIdentifier("app-drawer-window-\(window.id)")
     }
 
     /// A locked Mac (`StreamClient.lockWhy`): one line in place of the search field and both lists, read
@@ -3073,6 +3179,7 @@ struct AppDrawer: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
+                .onSubmit { searchFocused = false }
                 .accessibilityLabel("Search apps on this Mac")
                 .focused($searchFocused)
         }
@@ -3108,34 +3215,10 @@ struct AppDrawer: View {
             .padding(.bottom, 2)
     }
 
-    // MARK: Contents
-
-    /// Running apps, grouped from the window list and kept in its front-to-back order.
-    private var openApps: [OpenApp] {
-        var order: [String] = []
-        var names: [String: String] = [:]
-        var grouped: [String: [WindowInfo]] = [:]
-        for window in client.windows {
-            if grouped[window.bundleID] == nil {
-                order.append(window.bundleID)
-                names[window.bundleID] = window.appName
-            }
-            grouped[window.bundleID, default: []].append(window)
-        }
-        return order.map { OpenApp(bundleID: $0, name: names[$0] ?? $0, windows: grouped[$0] ?? []) }
-            .filter { matches($0.name) }
-    }
-
-    private var closedApps: [AppInfo] {
-        let running = Set(client.windows.map(\.bundleID))
-        return client.apps
-            .filter { !running.contains($0.bundleID) && matches($0.name) }
+    private func installedApps(excluding openApps: Set<String>) -> [AppInfo] {
+        client.apps
+            .filter { !openApps.contains($0.bundleID) && matches($0.name) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-
-    private var activeBundleID: String? {
-        guard case .window(let id) = client.active else { return nil }
-        return client.windows.first { $0.id == id }?.bundleID
     }
 
     private func matches(_ name: String) -> Bool {
@@ -3143,15 +3226,27 @@ struct AppDrawer: View {
         return query.isEmpty || name.range(of: query, options: .caseInsensitive) != nil
     }
 
-    /// First window of the app, or the next one if this app is already showing.
-    private func show(_ app: OpenApp) {
-        guard !app.windows.isEmpty else { return }
-        var target = app.windows[0]
-        if case .window(let id) = client.active,
-           let index = app.windows.firstIndex(where: { $0.id == id }) {
-            target = app.windows[(index + 1) % app.windows.count]
+    private func show(_ app: AppDrawerCatalog.OpenApp) {
+        guard let first = app.windows.first else { return }
+        if app.windows.count == 1 {
+            select(first)
+        } else {
+            searchFocused = false
+            appID = app.id
         }
-        client.select(.window(target.id))
+    }
+
+    private func select(_ window: WindowInfo) {
+        client.showCatalogWindow(window.id)
+        cancel()
+    }
+
+    private func backOrCancel() {
+        if appID == nil { cancel() } else { appID = nil }
+    }
+
+    private func cancel() {
+        searchFocused = false
         withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
     }
 }
@@ -3162,15 +3257,19 @@ struct DrawerRow<Leading: View>: View {
     let highlighted: Bool
     let title: String
     let trailing: String?
+    let markedCurrent: Bool
+    let discloses: Bool
     let action: () -> Void
     let leading: () -> Leading
 
     init(height: CGFloat, highlighted: Bool, title: String, trailing: String?,
-         action: @escaping () -> Void, @ViewBuilder leading: @escaping () -> Leading) {
+         markedCurrent: Bool = false, discloses: Bool = false, action: @escaping () -> Void, @ViewBuilder leading: @escaping () -> Leading) {
         self.height = height
         self.highlighted = highlighted
         self.title = title
         self.trailing = trailing
+        self.markedCurrent = markedCurrent
+        self.discloses = discloses
         self.action = action
         self.leading = leading
     }
@@ -3191,6 +3290,18 @@ struct DrawerRow<Leading: View>: View {
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.muted)
                         .fixedSize()
+                }
+                if markedCurrent {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Palette.accent)
+                        .accessibilityHidden(true)
+                }
+                if discloses {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Palette.muted)
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, 10)

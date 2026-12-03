@@ -3,12 +3,13 @@ import StreamProtocol
 
 struct SharedKeyboardView: UIViewRepresentable {
     @ObservedObject var client: StreamClient
+    var acceptsInput = true
     @Environment(\.scenePhase) private var scenePhase
 
     func makeUIView(context: Context) -> SharedKeyboardSurface { SharedKeyboardSurface() }
 
     func updateUIView(_ view: SharedKeyboardSurface, context: Context) {
-        view.bind(client, active: scenePhase == .active && client.connected && !client.lockView)
+        view.bind(client, active: acceptsInput && scenePhase == .active && client.connected && !client.lockView)
     }
 
     static func dismantleUIView(_ view: SharedKeyboardSurface, coordinator: ()) { view.cancelInput() }

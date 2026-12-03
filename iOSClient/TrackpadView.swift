@@ -26,6 +26,7 @@ struct Trackpad: View {
     var verticalSpan: CGFloat? = nil
     /// A three- or four-finger gesture, for the Mac (`StreamClient.sendGesture`). True when it went.
     var sendGesture: (TrackpadGestures.Gesture, Int) -> Bool = { _, _ in false }
+    var acceptsInput = true
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
 
@@ -35,7 +36,7 @@ struct Trackpad: View {
             DotGrid().allowsHitTesting(false)
             TrackpadView(send: send, setPointer: setPointer, feed: feed, onFingers: onFingers,
                          latched: latched, onModifiersConsumed: onModifiersConsumed,
-                         verticalSpan: verticalSpan, sendGesture: sendGesture)
+                         verticalSpan: verticalSpan, sendGesture: sendGesture, acceptsInput: acceptsInput)
             VStack {
                 Spacer(minLength: 0)
                 Text("Drag to move the pointer. Tap to click, two fingers to scroll.")
@@ -85,6 +86,7 @@ struct TrackpadView: UIViewRepresentable {
     let onModifiersConsumed: () -> Void
     var verticalSpan: CGFloat? = nil
     var sendGesture: (TrackpadGestures.Gesture, Int) -> Bool = { _, _ in false }
+    var acceptsInput = true
 
     func makeUIView(context: Context) -> TrackpadSurface {
         let view = TrackpadSurface(frame: .zero)
@@ -107,6 +109,7 @@ struct TrackpadView: UIViewRepresentable {
         // Called from a gesture callback, never from inside a SwiftUI update, so the binding write
         // it performs needs no hop to the next runloop turn.
         uiView.onModifiersConsumed = onModifiersConsumed
+        uiView.setInputEnabled(acceptsInput)
     }
 }
 
@@ -457,6 +460,17 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         // Spin the Taptic Engine up now, so a tap's click lands without its start-up delay.
         clickHaptic.prepare()
         if down >= 2 { momentum.stop() }
+    }
+
+    func setInputEnabled(_ enabled: Bool) {
+        guard isUserInteractionEnabled != enabled else { return }
+        // Cancelling recognizers ends existing gestures before making the surface inert.
+        for gesture in gestureRecognizers ?? [] { gesture.isEnabled = enabled }
+        if !enabled {
+            momentum.stop()
+            onFingers(0)
+        }
+        isUserInteractionEnabled = enabled
     }
 
     override func didMoveToWindow() {
