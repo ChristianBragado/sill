@@ -151,6 +151,69 @@ do {
     check("5,000 random zooms: what shows is inside the picture", visible)
 }
 
+// MARK: - Read and Overview
+
+do {
+    let pane = CGSize(width: 366, height: 228)
+    let logical = CGSize(width: 960, height: 598)
+    let retina = CGSize(width: 1920, height: 1196)
+    let standard = CGSize(width: 960, height: 598)
+    let intent = CGPoint(x: 0.25, y: 0.37)
+    let focus = Z.Reading(intent: intent, pointer: CGPoint(x: 0.8, y: 0.8))
+    var read = focus.zoom(in: pane, video: retina, logicalSize: logical)
+    let atRest = Z.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: retina)
+    check("Read uses confirmed Mac points at Retina and Standard encodes",
+          near(12 * atRest.width * read.scale / logical.width, 12)
+            && read == focus.zoom(in: pane, video: standard, logicalSize: logical))
+    let focusedPoint = CGPoint(x: atRest.minX + intent.x * atRest.width, y: atRest.minY + intent.y * atRest.height)
+    let center = CGPoint(x: pane.width / 2, y: pane.height / 2)
+    check("Read centers the last intentional pointer or tap before any passive pointer",
+          near(read.zoomedPoint(focusedPoint, in: pane), center))
+    check("Read maps shown text back to the same input coordinates", near(read.unzoomedPoint(center, in: pane), focusedPoint))
+
+    let fallback = Z.Reading(intent: nil, pointer: CGPoint(x: 0.5, y: 0.5))
+    let crop = fallback.zoom(in: pane, video: retina, logicalSize: logical).visibleRect(in: pane)
+    let leftDocument = CGPoint(x: atRest.minX + 200 * atRest.width / logical.width,
+                               y: atRest.minY + 160 * atRest.height / logical.height)
+    check("Without intentional input a seeded center does not hide the beginning of a document",
+          fallback.anchor.x < 0.3 && fallback.anchor.y < 0.3 && crop.contains(leftDocument))
+    check("Read can use an off-center visible pointer when no input was sent",
+          Z.Reading(intent: nil, pointer: intent).anchor == intent)
+    check("Read ignores a nonfinite or out-of-bounds anchor",
+          Z.Reading(intent: CGPoint(x: CGFloat.nan, y: 0), pointer: CGPoint(x: 0, y: 2)) == fallback)
+    check("Read uses 2.62× for an older or fallback host and for a stale dimension report",
+          focus.zoom(in: pane, video: retina, logicalSize: nil).scale == 2.62
+            && focus.zoom(in: pane, video: CGSize(width: 1512, height: 982), logicalSize: logical).scale == 2.62)
+    let evenVideo = CGSize(width: 934, height: 566)
+    let oddLogical = CGSize(width: 935, height: 567)
+    let evenRect = Z.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: evenVideo)
+    check("Read still uses confirmed points with even-pixel encoding",
+          near(focus.zoom(in: pane, video: evenVideo, logicalSize: oddLogical).scale * evenRect.width, oddLogical.width))
+    check("Read zoom is capped at 5× and empty video remains at Overview",
+          focus.zoom(in: CGSize(width: 50, height: 30), video: retina, logicalSize: logical).scale == 5
+            && !focus.zoom(in: pane, video: .zero, logicalSize: logical).isZoomed)
+
+    let taller = CGSize(width: 366, height: 500)
+    let tallerRect = Z.videoRect(in: CGRect(origin: .zero, size: taller), videoSize: retina)
+    let edgeFocus = Z.Reading(intent: CGPoint(x: 1, y: 1), pointer: nil)
+    let tallerCrop = edgeFocus.zoom(in: taller, video: retina, logicalSize: logical).visibleRect(in: taller)
+    check("Read pans to picture edges instead of including avoidable bars when editing opens",
+          near(tallerCrop.maxX, tallerRect.maxX) && near(tallerCrop.maxY, tallerRect.maxY)
+            && tallerCrop.minX >= tallerRect.minX && tallerCrop.minY >= tallerRect.minY)
+
+    let wider = CGSize(width: 600, height: 300)
+    let widerRead = focus.zoom(in: wider, video: retina, logicalSize: logical)
+    let widerRect = Z.videoRect(in: CGRect(origin: .zero, size: wider), videoSize: retina)
+    let newAnchor = CGPoint(x: widerRect.minX + intent.x * widerRect.width,
+                            y: widerRect.minY + intent.y * widerRect.height)
+    let newTarget = widerRead.zoomedPoint(newAnchor, in: wider)
+    check("Read recomputes scale on a wider pane and keeps the same normalized target visible",
+          widerRead.scale < read.scale && near(widerRead.scale * widerRect.width, logical.width)
+            && CGRect(origin: .zero, size: wider).contains(newTarget))
+    read.reset()
+    check("Overview gives back the 1× picture and clears its offset", read.scale == 1 && read.offset == .zero)
+}
+
 // MARK: - The zoom: the anchor
 
 do {

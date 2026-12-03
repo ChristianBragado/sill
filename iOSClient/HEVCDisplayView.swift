@@ -84,12 +84,7 @@ final class HEVCDisplayView: UIView {
     /// rect the layer uses, which is what maps a touch to a fraction of the frame.
     /// Returns `.zero` while the video size is unknown, so callers can tell "no video" from "top left".
     static func videoRect(in bounds: CGRect, videoSize: CGSize) -> CGRect {
-        guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else { return .zero }
-        let scale = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
-        let size = CGSize(width: videoSize.width * scale, height: videoSize.height * scale)
-        return CGRect(x: bounds.minX + (bounds.width - size.width) / 2,
-                      y: bounds.minY + (bounds.height - size.height) / 2,
-                      width: size.width, height: size.height)
+        StreamZoom.videoRect(in: bounds, videoSize: videoSize)
     }
 
     override init(frame: CGRect) {
@@ -559,28 +554,66 @@ struct StreamView: UIViewRepresentable {
 
 /// The picture's zoom for one stream screen (StreamZoom; issue #65): StreamScreen's, so a turn keeps it
 /// and the next session starts at 1×. The input view reads it for every touch and writes it while two
-/// fingers pinch or move the picture (InputOverlay's `readZoom` and `writeZoom`); only
-/// `ZoomedStreamView` watches it, so a pinch redraws the picture's transform and nothing else of the
-/// stream screen.
+/// fingers pinch or move the picture (InputOverlay's `readZoom` and `writeZoom`). The picture and
+/// Read control watch it.
 final class StreamZoomModel: ObservableObject {
     @Published private(set) var zoom = StreamZoom()
+    private var reading: StreamZoom.Reading?
+    private var startedWithRead = false
+    private var readingVideo: CGSize = .zero
+    private var readingLogicalSize: CGSize?
 
+    /// A manual pinch takes over a Read crop as soon as it changes the picture.
     func set(_ new: StreamZoom) {
-        if new != zoom { zoom = new }
+        guard new != zoom else { return }
+        reading = nil
+        zoom = new
     }
 
-    /// Another source, whoever picked it: the whole picture.
     func reset() {
-        var z = zoom
-        z.reset()
-        set(z)
+        reading = nil
+        startedWithRead = false
+        var next = zoom
+        next.reset()
+        publish(next)
     }
 
-    /// The picture's pane is another size: the zoom stays on the same point of the picture.
+    func resetReading() {
+        if startedWithRead { reset() }
+    }
+
+    func toggleReading(video: CGSize, logicalSize: CGSize?, intent: CGPoint?, pointer: CGPoint?) {
+        if zoom.isZoomed {
+            reset()
+        } else if zoom.pane.width > 0, zoom.pane.height > 0 {
+            reading = StreamZoom.Reading(intent: intent, pointer: pointer)
+            startedWithRead = true
+            updateReading(video: video, logicalSize: logicalSize)
+        }
+    }
+
+    func updateReading(video: CGSize, logicalSize: CGSize?) {
+        guard let reading else { return }
+        readingVideo = video
+        readingLogicalSize = logicalSize
+        publish(reading.zoom(in: zoom.pane, video: video, logicalSize: logicalSize))
+    }
+
+    /// Read uses the same normalized anchor in the new video rect. A manual zoom keeps its usual
+    /// proportional pane offset.
     func paneResized(to size: CGSize) {
-        var z = zoom
-        z.resized(to: size)
-        set(z)
+        guard size.width > 0, size.height > 0, size != zoom.pane else { return }
+        if let reading {
+            publish(reading.zoom(in: size, video: readingVideo, logicalSize: readingLogicalSize))
+        } else {
+            var next = zoom
+            next.resized(to: size)
+            publish(next)
+        }
+    }
+
+    private func publish(_ next: StreamZoom) {
+        if next != zoom { zoom = next }
     }
 }
 

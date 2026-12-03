@@ -241,8 +241,7 @@ struct StreamScreen: View {
     @State private var panelSize: CGSize = .zero
     /// The picture's pinch zoom (StreamZoom, issue #65): one per stream screen, so a turn keeps it and
     /// the next session starts at 1×. Held, not watched (`@State`, as `overlay` is; a `@StateObject`
-    /// would redraw this whole screen at every step of a pinch): only the picture's own view watches it
-    /// (ZoomedStreamView).
+    /// would redraw this whole screen at every step of a pinch): the picture and Read control watch it.
     @State private var zoom = StreamZoomModel()
     /// The viewport send waiting out its debounce, if any.
     @State private var pendingViewport: Task<Void, Never>? = nil
@@ -403,6 +402,9 @@ struct StreamScreen: View {
                 .onChange(of: (DuoLayout.of(geo.size).isPortrait || inputDeck != nil) && !hidden, initial: true) { _, portrait in
                     client.setPointerLayout(portrait: portrait)
                 }
+                .onChange(of: DuoLayout.drawsPhone(geo.size) || (DuoLayout.phoneArrangement && inputDeck != nil)) { _, available in
+                    if !available { zoom.resetReading() }
+                }
                 // The clipboard's chip on screen or not: its 20 s run only while it is, and VoiceOver
                 // is told when it first shows (ClipboardPolicy.chipCounts).
                 .onChange(of: clipboardChipOnScreen, initial: true) { _, onScreen in
@@ -545,6 +547,7 @@ struct StreamScreen: View {
             // Another source, whoever picked it: the whole picture again (a new frame size of the same
             // source keeps the zoom where it is on the pane).
             zoom.reset()
+            client.clearReadingIntent()
             if source != .none { withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false } }
             // Another source, whoever picked it: the Mac's caret is in another window (#138). A pick or a
             // launch from this device has let go of what was typed already, before it went out.
@@ -556,7 +559,30 @@ struct StreamScreen: View {
         // A cable or Wi-Fi handover replaces the connection even while connected stays true.
         // A fit measurement waiting for the old connection must run again for the new one.
         .onChange(of: client.connectedAt) { _, mark in
+            zoom.resetReading()
+            client.clearReadingIntent()
             if mark != nil { sendViewport() }
+        }
+        .onChange(of: client.hostDesktopDisplay) { _, _ in
+            zoom.resetReading()
+            client.clearReadingIntent()
+        }
+        .onChange(of: client.desktopFitStatus == .active) { old, active in
+            if old && !active {
+                zoom.resetReading()
+                client.clearReadingIntent()
+            }
+        }
+        .onChange(of: client.confirmedReadingSize) { _, size in
+            zoom.updateReading(video: client.videoSize, logicalSize: size)
+        }
+        .onChange(of: client.videoSize) { _, size in
+            if size == .zero {
+                zoom.resetReading()
+                client.clearReadingIntent()
+            } else {
+                zoom.updateReading(video: size, logicalSize: client.confirmedReadingSize)
+            }
         }
         // A hardware keyboard (docs/hardware-keyboard-plan.md §2): the input view takes the keyboard by
         // itself while one is attached and nothing open takes it, never as the person's own.
@@ -592,7 +618,13 @@ struct StreamScreen: View {
         .onChange(of: linkReportLine, initial: true) { _, _ in updateLinkLine() }
         .onChange(of: linkLineAllowed) { _, _ in updateLinkLine() }
         // The off-console view (docs/off-console-plan.md): VoiceOver hears what the picture is, once, as it comes.
-        .onChange(of: client.lockView) { _, on in if on { AccessibilityNotification.Announcement(LockedMac.viewLine).post() } }
+        .onChange(of: client.lockView) { _, on in
+            if on {
+                zoom.resetReading()
+                client.clearReadingIntent()
+                AccessibilityNotification.Announcement(LockedMac.viewLine).post()
+            }
+        }
         // The tour: the first picture starts its beat; an outside link puts it aside and back.
         .onChange(of: pictureReady, initial: true) { _, ready in if ready { pictureCame() } }
         // The bar's own controls used, by a tap or by VoiceOver, Switch Control, Voice Control or
@@ -1386,7 +1418,15 @@ struct StreamScreen: View {
                                 overlay.showSystemKeyboardOnJoin = true
                                 inputDeck = nil
                             }, close: { inputDeck = nil }) {
-                liveContentArea(bar: .compact, screen: size, hidden: false, room: .zero, bookPage: nil)
+                VStack(spacing: 0) {
+                    liveContentArea(bar: .compact, screen: size, hidden: false, room: .zero, bookPage: nil)
+                    if showsReading && DuoLayout.phoneArrangement {
+                        StreamReadingButton(client: client, zoom: zoom)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.horizontal, 8)
+                            .background(Color.black)
+                    }
+                }
             }
         } else {
             ordinaryLayout(duo, size: size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden,
@@ -1455,6 +1495,8 @@ struct StreamScreen: View {
 
     /// The picture, as the tour counts it: the Mac's first window list, a frame size and a source
     /// that streams. A Mac that refuses this device, or cannot capture, never gets here.
+    private var showsReading: Bool { client.active == .desktop && pictureReady }
+
     private var pictureReady: Bool {
         // Not in the off-console view: nothing the tour teaches reaches the Mac then (docs/off-console-plan.md).
         !client.macName.isEmpty && client.videoSize != .zero && client.active != .none && !client.lockView
@@ -1823,6 +1865,7 @@ struct StreamScreen: View {
                              takeTour: takeTour,
                              largerKeyboard: largerKeyboard,
                              zoom: zoom,
+                             showsReading: showsReading && metrics.phone,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
                              fullScreen: fullScreenRow,
@@ -2221,6 +2264,56 @@ struct BarButton<Content: View>: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+/// Read and Overview share a button so returning to the full desktop takes one tap during editing.
+struct StreamReadingButton: View {
+    let client: StreamClient
+    @ObservedObject var zoom: StreamZoomModel
+    var barWidth: CGFloat?
+
+    var body: some View {
+        let overview = zoom.zoom.isZoomed
+        let label = overview ? "Overview" : "Read"
+        let symbol = overview ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        Group {
+            if let barWidth {
+                BarButton(open: overview, width: barWidth, height: PhonePortraitLayout.buttonHeight,
+                          radius: PortraitMetrics.phone.buttonRadius, accessibilityLabel: label,
+                          action: toggle) {
+                    VStack(spacing: PortraitMetrics.phone.buttonSpacing) {
+                        Image(systemName: symbol)
+                            .font(.system(size: PortraitMetrics.phone.buttonIcon))
+                            .frame(height: PortraitMetrics.phoneIconBox)
+                        Text(label)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(overview ? Palette.accent : Palette.text)
+                }
+                .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
+            } else {
+                Button(action: toggle) {
+                    Label(label, systemImage: symbol)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(overview ? Palette.accent : Palette.text)
+                        .background(overview ? Palette.controlOpen : Palette.control,
+                                    in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .accessibilityIdentifier("stream-reading-toggle")
+        .accessibilityHint(overview ? "Show the whole Mac desktop." : "Magnify the desktop near the pointer.")
+    }
+
+    private func toggle() {
+        zoom.toggleReading(video: client.videoSize, logicalSize: client.confirmedReadingSize,
+                           intent: client.readingIntent, pointer: client.readingPointer)
     }
 }
 

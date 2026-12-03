@@ -186,6 +186,7 @@ struct PortraitStreamScreen: View {
     /// The picture's pinch zoom (StreamScreen's; StreamZoom): not watched here, only by the picture's
     /// own view, so a pinch redraws nothing else.
     let zoom: StreamZoomModel
+    var showsReading = false
     /// Full screen (docs/full-screen-plan.md; StreamScreen's `chrome`): nothing but the picture, at `room` (in
     /// this screen's space, which then covers the whole screen), with no margin, corner or rim. The picture's
     /// pane is the same view hidden or not, so it keeps its input view and its frame animates.
@@ -575,7 +576,8 @@ struct PortraitStreamScreen: View {
     /// no touch until it folds. `menus`: Larger Picture's row 1 while the Mac sent menus, the Menus
     /// button after Apps, six to the row (`buttonsBesideMenus`), where the landscape bar has it.
     private func phoneRow1(_ layout: PhonePortraitLayout, menus: Bool) -> some View {
-        let width = (menus ? layout.buttonsBesideMenus : layout.buttons)[PhonePortraitLayout.Button.apps.rawValue].width
+        let readingWidth = showsReading ? layout.readingRowButtonWidth : nil
+        let width = readingWidth ?? (menus ? layout.buttonsBesideMenus : layout.buttons)[PhonePortraitLayout.Button.apps.rawValue].width
         return HStack(spacing: PhonePortraitLayout.gap) {
             appsButton(width: width)
                 .opacity(scaleOpen ? 0 : 1)
@@ -591,9 +593,18 @@ struct PortraitStreamScreen: View {
                     .transition(.opacity)
             }
 
+            if let readingWidth {
+                StreamReadingButton(client: client, zoom: zoom, barWidth: readingWidth)
+                    .opacity(scaleOpen ? 0 : 1)
+                    .allowsHitTesting(!scaleOpen)
+                    .accessibilityHidden(scaleOpen)
+            }
+
             TextScaleControl(scale: $textScale, open: $scaleOpen,
                              width: width, height: layout.row1.height,
-                             radius: metrics.buttonRadius, pointsPerStep: menus ? layout.rulerStepBesideMenus : layout.rulerStep,
+                             radius: metrics.buttonRadius,
+                             pointsPerStep: readingWidth != nil ? layout.readingRowRulerStep :
+                                 (menus ? layout.rulerStepBesideMenus : layout.rulerStep),
                              iconBox: PortraitMetrics.phoneIconBox, iconSpacing: metrics.buttonSpacing,
                              offered: client.textScaleOffersOff, available: client.textScaleSelectable,
                              unavailableHint: client.textScaleUnavailableHint)
@@ -629,8 +640,15 @@ struct PortraitStreamScreen: View {
     private func phoneRow2(_ layout: PhonePortraitLayout) -> some View {
         let menus = client.menus.hasMenus
         let strip = menus ? layout.stripBesideMenus : layout.strip
+        let reading = showsReading && layout.readingRowButtonWidth == nil
+        let readingButton = layout.readingButtonInStrip(showingMenus: menus)
+        let stripWidth = reading ? max(0, readingButton.minX - PhonePortraitLayout.gap - strip.minX) : strip.width
         return ZStack(alignment: .topLeading) {
-            windowStrip.frame(width: strip.width, height: strip.height)
+            windowStrip.frame(width: stripWidth, height: strip.height)
+            if reading {
+                StreamReadingButton(client: client, zoom: zoom, barWidth: readingButton.width)
+                    .offset(x: readingButton.minX - layout.strip.minX, y: readingButton.minY - layout.strip.minY)
+            }
             if menus {
                 MacMenuButton(client: client, width: layout.menus.width, height: layout.menus.height,
                               radius: metrics.buttonRadius, iconSize: metrics.buttonIcon, spacing: metrics.buttonSpacing,

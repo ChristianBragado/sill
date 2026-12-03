@@ -4026,6 +4026,7 @@ final class StreamClient: ObservableObject {
         // as something happening (StreamScreen.considerTour).
         lastInputAt = ProcessInfo.processInfo.systemUptime
         if byPerson {
+            if case .pointer(_, let x, let y) = event { readingIntent = CGPoint(x: x, y: y) }
             lastPersonInputAt = lastInputAt
             DeviceIdleTimer.shared.used()      // the person is at the device: auto-lock held off again (PR #230)
             PictureInPictureHub.shared.used(self)   // with several windows, the one used last offers it (#291)
@@ -4175,6 +4176,17 @@ final class StreamClient: ObservableObject {
         if flipped { setLocalCursor(p != nil) }
         renderPointer()
     }
+
+    /// Read samples these once at the tap. A finger click may hide the pointer, but its input
+    /// still gives Read a location. A synthetic pointer reset and scroll momentum never set it.
+    private(set) var readingIntent: CGPoint?
+    var readingPointer: CGPoint? {
+        var current = presence
+        current.follow(pointerFeed.current)
+        return current.sprite(now: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func clearReadingIntent() { readingIntent = nil }
 
     /// The feed, from one look, for the pad (§7.3): its anchor, where a trackpad stroke carries on from
     /// (the newer of the Mac's last position over the stream and this device's last pointer event),

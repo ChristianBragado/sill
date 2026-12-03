@@ -41,6 +41,65 @@ struct StreamZoom: Equatable, Sendable {
         offset = .zero
     }
 
+    /// Where the video appears at 1×, including the same letterboxing as the display and input views.
+    static func videoRect(in bounds: CGRect, videoSize: CGSize) -> CGRect {
+        guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else { return .zero }
+        let scale = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
+        let size = CGSize(width: videoSize.width * scale, height: videoSize.height * scale)
+        return CGRect(x: bounds.minX + (bounds.width - size.width) / 2,
+                      y: bounds.minY + (bounds.height - size.height) / 2,
+                      width: size.width, height: size.height)
+    }
+
+    /// Read picks a point once. Following the pointer during editing would make the text move.
+    struct Reading: Equatable {
+        static let olderHostScale: CGFloat = 2.62
+        let anchor: CGPoint
+
+        init(intent: CGPoint?, pointer: CGPoint?) {
+            func valid(_ point: CGPoint?) -> CGPoint? {
+                guard let point, (0...1).contains(point.x), (0...1).contains(point.y) else { return nil }
+                return point
+            }
+            // Sill may seed the pointer at the exact center when the frame changes. A deliberate
+            // input there still counts. Without an anchor, start where a document normally begins.
+            let seed = CGPoint(x: 0.5, y: 0.5)
+            anchor = valid(intent) ?? valid(pointer == seed ? nil : pointer) ?? CGPoint(x: 0.22, y: 0.28)
+        }
+
+        func zoom(in pane: CGSize, video: CGSize, logicalSize: CGSize?) -> StreamZoom {
+            var result = StreamZoom()
+            result.resized(to: pane)
+            let picture = StreamZoom.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: video)
+            guard !picture.isEmpty else { return result }
+
+            var target = Self.olderHostScale
+            if let logicalSize, logicalSize.width > 0, logicalSize.height > 0 {
+                let encodedScale = min(video.width / logicalSize.width, video.height / logicalSize.height)
+                // An HEVC dimension may be rounded to an even pixel. A larger disagreement means
+                // the confirmation and the decoded picture may still be from different captures.
+                if abs(video.width - logicalSize.width * encodedScale) <= 2,
+                   abs(video.height - logicalSize.height * encodedScale) <= 2 {
+                    target = logicalSize.width / picture.width
+                }
+            }
+            let scale = min(StreamZoom.maxScale, target)
+            guard scale >= StreamZoom.wholeBelow else { return result }
+            result.scale = scale
+
+            func offset(fraction: CGFloat, origin: CGFloat, extent: CGFloat, span: CGFloat) -> CGFloat {
+                let requested = scale * (span / 2 - origin - fraction * extent)
+                let limit = max(0, (scale * extent - span) / 2)
+                return min(limit, max(-limit, requested))
+            }
+            result.offset = CGSize(
+                width: offset(fraction: anchor.x, origin: picture.minX, extent: picture.width, span: pane.width),
+                height: offset(fraction: anchor.y, origin: picture.minY, extent: picture.height, span: pane.height)
+            )
+            return result
+        }
+    }
+
     /// One step of a pinch in a pane of `size`: the scale times `factor` (kept to 1×–5×), and the point
     /// of the picture that was under `from` (the fingers' last midpoint) now under `to` (their midpoint
     /// now), as far as the pane's edges allow. Reaching 1× is the whole picture, centred.

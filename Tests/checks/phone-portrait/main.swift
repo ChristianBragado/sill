@@ -758,5 +758,25 @@ for rule in largerRules {
     check("Larger Picture grid (\(largerSizes) layouts): \(rule.name)" + (rule.firstFailure.map { " — first failure at \($0)" } ?? ""), rule.firstFailure == nil)
 }
 
+do {
+    let cover = L(size: CGSize(width: 382, height: 678))
+    let target = cover.readingRowButtonWidth ?? 0
+    check("The physical Duo cover fits Read in row 1 with six 44 pt touch targets",
+          target >= 44 && cover.row1.height >= 44
+            && near(6 * target + 5 * L.gap, cover.row1.width)
+            && cover.row1.minY >= cover.picture.maxY)
+    let minimumSix = L(size: CGSize(width: 332, height: 600))
+    check("The Aa ruler gets the space to its left in the six-button row",
+          minimumSix.readingRowRulerStep == L.maxRulerStep && minimumSix.readingRowRulerStep > minimumSix.rulerStep)
+
+    let narrow = L(size: CGSize(width: 320, height: 548))
+    let besideMenus = narrow.readingButtonInStrip(showingMenus: true)
+    let alone = narrow.readingButtonInStrip(showingMenus: false)
+    check("On a narrow phone Read moves next to the thumbnails and leaves room for Menus",
+          narrow.readingRowButtonWidth == nil
+            && besideMenus.width >= 44 && besideMenus.height >= 44 && narrow.strip.contains(besideMenus)
+            && besideMenus.maxX + L.gap <= narrow.menus.minX && alone == narrow.menus)
+}
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

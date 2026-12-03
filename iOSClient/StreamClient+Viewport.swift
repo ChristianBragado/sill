@@ -80,6 +80,11 @@ extension StreamClient {
                          confirmed: settings.host?.desktopFitActive, note: settings.host?.desktopFitNote)
     }
 
+    var confirmedReadingSize: CGSize? {
+        guard desktopFitStatus == .active, let size = settings.host?.desktopFitLogicalSize else { return nil }
+        return CGSize(width: size.width, height: size.height)
+    }
+
     /// What VoiceOver hears after a dimmed Aa: in the off-console view no window is sized (docs/off-console-plan.md).
     var textScaleUnavailableHint: String { lockView ? LockedMac.viewTextScaleHint : TextScale.unavailableHint }
 

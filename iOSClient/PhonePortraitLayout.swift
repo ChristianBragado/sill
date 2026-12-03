@@ -350,6 +350,23 @@ struct PhonePortraitLayout: Equatable {
         return keyboard(for: upright, largerPicture: true, foldable: false) != nil
     }
 
+    /// Read sits beside Apps when all six buttons meet the minimum touch target. On the
+    /// narrowest phones it uses the thumbnails' band, next to Mac Menus.
+    var readingRowButtonWidth: CGFloat? {
+        let sixButtons = Self.split(row1, count: Button.allCases.count + 1, gap: Self.gap)
+        guard sixButtons[0].width >= Self.minButtonWidth else { return nil }
+        return sixButtons[0].width
+    }
+
+    var readingRowRulerStep: CGFloat {
+        let sixButtons = Self.split(row1, count: Button.allCases.count + 1, gap: Self.gap)
+        return Self.ruler(on: sixButtons[2], in: row1).1
+    }
+
+    func readingButtonInStrip(showingMenus: Bool) -> CGRect {
+        menus.offsetBy(dx: showingMenus ? -menus.width - Self.gap : 0, dy: 0)
+    }
+
     /// The ruler centred on `aa`, over `row`: as wide as the room between Aa's centre and the row's
     /// leading edge allows, at most `maxRulerStep` a detent.
     private static func ruler(on aa: CGRect, in row: CGRect) -> (CGRect, CGFloat) {
