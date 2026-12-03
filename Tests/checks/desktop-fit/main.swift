@@ -1,4 +1,4 @@
-// Compile with Sources/SillHost/DesktopFitJournal.swift. Uses an isolated temporary
+// Compile with DesktopFitJournal and StageRelease. Uses an isolated temporary
 // directory. Nothing in this check reads, moves or focuses an actual Mac window.
 import Foundation
 
@@ -34,6 +34,42 @@ check(fitted.maxX == stage.maxX && fitted.maxY == stage.maxY, "relative placemen
 check(fitted.size == bottomRight.size, "a fitting window keeps its point size")
 check(DesktopFitGeometry.fit(laptop, from: laptop, into: stage) == stage, "oversize window stays inside the usable frame")
 
+// Model the ChatGPT failure using the same durable policy the production AX writer consults.
+let target = CGRect(x: -1450, y: 65, width: 900, height: 600)
+let clamped = CGRect(x: -1400, y: 80, width: 992, height: 720)
+let manual = clamped.offsetBy(dx: 123, dy: 35)
+let away = CGRect(x: 2600, y: 40, width: 780, height: 366)
+let start = Date(timeIntervalSinceReferenceDate: 800)
+typealias Recovery = DesktopFitJournal.Recovery
+func decision(_ recovery: Recovery, _ listed: CGRect, _ ax: CGRect, _ seconds: Double) -> Recovery.Step {
+    recovery.step(listed: listed, ax: ax, target: target, display: laptop, now: start.addingTimeInterval(seconds))
+}
+var repair = Recovery()
+check(decision(repair, away, away, 0) == .restoreFrame, "original frame gets one complete attempt")
+check(decision(repair, clamped, clamped, 0) == .restoreFrame, "a new repair still attempts original geometry on the source")
+repair.writes = 1
+repair.lastWriteAt = start
+for time in 0...200 {
+    check(decision(repair, clamped, clamped, Double(time)) == .accept, "clamped window stays on source display")
+    check(decision(repair, manual, manual, Double(time)) == .accept, "manual placement supersedes the old geometry")
+}
+check(decision(repair, away, target, 10) == .wait, "wait for WindowServer's delayed commit")
+check(decision(repair, manual, away, 10) == .wait, "conflicting physical-display observations cause no writes")
+check(decision(repair, away, away, 0.9) == .wait, "a slow first restore gets a settle interval")
+check(decision(repair, away, away, 1) == .rescuePosition, "a stranded window gets a position-only rescue")
+repair.writes = 2
+repair.lastWriteAt = start.addingTimeInterval(1)
+check(decision(repair, away, away, 6.9) == .wait, "back off if the app refuses a rescue")
+check(decision(repair, away, away, 7) == .rescuePosition, "one final rescue for a recovered app")
+repair.writes = 3
+repair.lastWriteAt = start.addingTimeInterval(7)
+for time in [8.0, 300, 86400] {
+    check(decision(repair, away, away, time) == .wait, "exhausted recovery is read-only")
+}
+check(decision(repair, manual, manual, 9) == .accept, "a formerly blocked window can finish without more writes")
+let huge = CGRect(x: -1500, y: 45, width: 3800, height: 1100)
+check(decision(repair, huge, huge, 9) == .accept, "reachable title bar of oversized window counts as home")
+
 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 defer { try? FileManager.default.removeItem(at: directory) }
 let first = DesktopFitStore(directory: directory)
@@ -52,6 +88,15 @@ try second.lock()
 let saved = try second.read()!
 check(saved.session == original.session && saved.space == 42 && saved.windows.count == 1, "survives writer exit")
 check(saved.windows[0].owner == owner && saved.windows[0].frame == bottomRight && saved.focus?.token == window.token, "exact identity and frame")
+check(saved.windows[0].recovery == nil, "a pre-fix journal without recovery fields still opens")
+var exhausted = saved
+exhausted.windows[0].recovery = repair
+try second.write(exhausted)
+second.unlock()
+try second.lock()
+let afterRestart = try second.read()!.windows[0].recovery!
+check(decision(afterRestart, away, away, 2000) == .wait, "reloading the same journal cannot mint new writes")
+check(decision(afterRestart, manual, manual, 2000) == .accept, "reloading leaves current home geometry alone")
 let permissions = try FileManager.default.attributesOfItem(atPath: second.file.path)[.posixPermissions] as? NSNumber
 check(permissions?.intValue == 0o600, "the journal is private")
 var update = saved
@@ -78,4 +123,4 @@ check(child.terminationReason == .uncaughtSignal && child.terminationStatus == S
 try second.lock()
 let interrupted = try second.read()
 check(interrupted?.space == 17, "a fresh host reclaimed the lock and read the killed writer’s journal")
-print("Desktop fit geometry, identity persistence, locking and interrupted journal checks passed.")
+print("Desktop fit geometry, bounded recovery, identity persistence, locking and interrupted journal checks passed.")

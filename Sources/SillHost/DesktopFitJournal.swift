@@ -18,6 +18,46 @@ struct DesktopFitJournal: Codable {
         var frame: CGRect
         var display: String
         var displayBounds: CGRect
+        // Absent in journals written by the first fork release.
+        var recovery: Recovery?
+    }
+
+    /// Write-ahead: a crash cannot grant a new series of writes against the same window.
+    struct Recovery: Codable {
+        var writes = 0
+        var lastWriteAt: Date?
+        var reachedHome = false
+
+        enum Step: Equatable { case accept, wait, restoreFrame, rescuePosition }
+
+        func step(listed: CGRect, ax: CGRect, target: CGRect, display: CGRect, now: Date) -> Step {
+            if StageRelease.same(listed, target) && StageRelease.same(ax, target) { return .accept }
+            // A full-frame restore got the window home. The app may clamp its size or the
+            // user may move it again. Wait for both AX and CG before retiring ownership.
+            if writes > 0 || reachedHome {
+                let cgHome = onDisplay(listed, display), axHome = onDisplay(ax, display)
+                if cgHome && axHome { return .accept }
+                if cgHome != axHome { return .wait }
+            }
+            // AX has already accepted this position. CG can lag by a few callbacks.
+            if StageRelease.same(ax, target) { return .wait }
+            guard writes < 3 else { return .wait }
+            if let lastWriteAt {
+                let age = now.timeIntervalSince(lastWriteAt)
+                let delay = writes == 1 ? StageRelease.commitDeadline : 6
+                if age >= 0 && age < delay { return .wait }
+            }
+            return writes == 0 ? .restoreFrame : .rescuePosition
+        }
+
+        private func onDisplay(_ frame: CGRect, _ display: CGRect) -> Bool {
+            // Use the same midpoint as enrollment. A window larger than the destination
+            // can have its midpoint off-screen even with its title bar safely at home.
+            if display.contains(CGPoint(x: frame.midX, y: frame.midY)) { return true }
+            guard frame.width > display.width || frame.height > display.height else { return false }
+            return display.contains(CGPoint(x: frame.minX + min(80, frame.width / 2),
+                                            y: frame.minY + min(12, frame.height / 2)))
+        }
     }
 
     struct Focus: Codable {

@@ -50,8 +50,11 @@ extension DesktopFitStage {
             guard windows.available, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let rows = windows.rows(onScreenOnly: false) else { return false }
             let listed = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
             var pending: [DesktopFitJournal.Window] = []
-            for entry in ledger.windows where !restored(entry, row: listed[entry.id], sourceSpace: ledger.space) {
-                pending.append(entry)
+            for index in ledger.windows.indices {
+                let id = ledger.windows[index].id
+                if try !restored(index, row: listed[id], ledger: &ledger) {
+                    pending.append(ledger.windows[index])
+                }
             }
             // AX read-back alone can lead CG by tens of milliseconds. restored() checks
             // CG's own listing. Keep the display while a surviving window is still away.
@@ -91,7 +94,7 @@ extension DesktopFitStage {
             retiredDisplay = nil
             lastRepairError = nil
             store.unlock()
-            print("Desktop fit recovery verified.")
+            print("Desktop fit recovery finished.")
             return true
         } catch {
             if lastRepairError != error.localizedDescription { print("Desktop fit recovery pending: \(error.localizedDescription)") }
@@ -103,38 +106,77 @@ extension DesktopFitStage {
     /// Only a surviving, positively identified AX window on the appropriate active
     /// Space may be moved. A busy app stays in the journal. A closed or replaced
     /// window is retired without a write, even when the same PID reuses its CG ID.
-    private func restored(_ entry: DesktopFitJournal.Window, row: DesktopFitWindows.Row?, sourceSpace: UInt64) -> Bool {
+    private func restored(_ index: Int, row: DesktopFitWindows.Row?, ledger: inout DesktopFitJournal) throws -> Bool {
+        let entry = ledger.windows[index]
         guard let row, row.pid == entry.owner.pid else { return true }
         guard let owner = windows.owner(row.pid) else { return false }
         guard owner == entry.owner else { return true }
-        guard let target = home(entry) else { return false }
-        if StageRelease.same(row.frame, target) { return true }
+        guard let home = home(entry) else { return false }
+        var progress = entry.recovery ?? DesktopFitJournal.Recovery()
+
+        // A window which was home before staging failed is already released. Remember this
+        // while another app or display removal keeps the journal open.
+        if StageRelease.same(row.frame, home.frame) && !row.onScreen {
+            if !progress.reachedHome {
+                progress.reachedHome = true
+                try save(progress, at: index, in: &ledger)
+            }
+            return true
+        }
         guard row.onScreen, let live = windows.exactElement(row.id, pid: row.pid), let token = windows.token(of: live) else { return false }
         guard token == entry.token else { return true }
         guard !WindowSizer.isFullScreen(live) else { return false }
-        let sourceExists = DesktopFitWindows.physical.contains { DesktopFitWindows.uuid($0) == entry.display }
-        guard !sourceExists || windows.activeSpace(entry.display) == sourceSpace else { return false }
         guard let frame = WindowSizer.frame(of: live) else { return false }
-        if !StageRelease.same(frame, target) {
-            let placement = WindowSizer.Placement(windowID: row.id, pid: row.pid, element: live,
-                                                  originalFrame: target, appName: owner.bundle, title: "")
-            if WindowRestore.same(frame.size, target.size) { _ = WindowSizer.setPosition(live, target.origin) }
-            else { _ = sizer.move(placement, to: target) }
+        let now = Date()
+        let step = progress.step(listed: row.frame, ax: frame, target: home.frame, display: home.display, now: now)
+        switch step {
+        case .accept:
+            if !progress.reachedHome {
+                progress.reachedHome = true
+                try save(progress, at: index, in: &ledger)
+                if !StageRelease.same(row.frame, home.frame) {
+                    print("Desktop fit: released \(owner.bundle)'s window on its home display at its current frame.")
+                }
+            }
+            return true
+        case .wait:
+            return false
+        case .restoreFrame, .rescuePosition:
+            let sourceExists = DesktopFitWindows.physical.contains { DesktopFitWindows.uuid($0) == entry.display }
+            guard !sourceExists || windows.activeSpace(entry.display) == ledger.space else { return false }
+            progress.writes += 1
+            progress.lastWriteAt = now
+            try save(progress, at: index, in: &ledger)
+            if step == .rescuePosition || WindowRestore.same(frame.size, home.frame.size) {
+                _ = WindowSizer.setPosition(live, home.frame.origin)
+            } else {
+                let placement = WindowSizer.Placement(windowID: row.id, pid: row.pid, element: live,
+                                                      originalFrame: home.frame, appName: owner.bundle, title: "")
+                _ = sizer.move(placement, to: home.frame)
+            }
+            // The subsequent pass reads AX and CG again before releasing the display.
+            return false
         }
-        return WindowSizer.liveBounds(of: row.id).map { StageRelease.same($0, target) } ?? false
     }
 
-    private func home(_ entry: DesktopFitJournal.Window) -> CGRect? {
+    private func save(_ progress: DesktopFitJournal.Recovery, at index: Int, in ledger: inout DesktopFitJournal) throws {
+        ledger.windows[index].recovery = progress
+        try store.write(ledger)
+        journal = ledger
+    }
+
+    private func home(_ entry: DesktopFitJournal.Window) -> (frame: CGRect, display: CGRect)? {
         let ids = DesktopFitWindows.physical
         if let id = ids.first(where: { DesktopFitWindows.uuid($0) == entry.display }) {
             let current = CGDisplayBounds(id)
             if current.size == entry.displayBounds.size {
-                return entry.frame.offsetBy(dx: current.minX - entry.displayBounds.minX, dy: current.minY - entry.displayBounds.minY)
+                return (entry.frame.offsetBy(dx: current.minX - entry.displayBounds.minX, dy: current.minY - entry.displayBounds.minY), current)
             }
-            return DesktopFitGeometry.fit(entry.frame, from: entry.displayBounds, into: VirtualStage.usableArea(of: id) ?? current)
+            return (DesktopFitGeometry.fit(entry.frame, from: entry.displayBounds, into: VirtualStage.usableArea(of: id) ?? current), current)
         }
         guard let fallback = DesktopFitWindows.laptop else { return nil }
-        return DesktopFitGeometry.fit(entry.frame, from: entry.displayBounds,
-                                      into: VirtualStage.usableArea(of: fallback) ?? CGDisplayBounds(fallback))
+        let bounds = CGDisplayBounds(fallback)
+        return (DesktopFitGeometry.fit(entry.frame, from: entry.displayBounds,
+                                       into: VirtualStage.usableArea(of: fallback) ?? bounds), bounds)
     }
 }
