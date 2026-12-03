@@ -3084,7 +3084,21 @@ struct AppDrawer: View {
 
     @ViewBuilder private func appRows(_ catalog: AppDrawerCatalog) -> some View {
         let openApps = catalog.apps.filter { matches($0.name) }
-        let closedApps = installedApps(excluding: Set(catalog.apps.map(\.id)))
+        let closedApps = client.lockView ? [] : installedApps(excluding: Set(catalog.apps.map(\.id)))
+        let matchingWindows = catalog.matchingWindowTitles(search)
+        if !matchingWindows.isEmpty {
+            header("Windows")
+            ForEach(matchingWindows) { window in
+                windowRow(window, current: window.id == catalog.currentWindowID, showAppName: true)
+            }
+        }
+        if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           openApps.isEmpty, closedApps.isEmpty, matchingWindows.isEmpty {
+            Text("No matching apps or windows")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .padding(.top, 14)
+        }
         if !openApps.isEmpty {
             header("Open now")
             ForEach(openApps) { app in
@@ -3098,7 +3112,7 @@ struct AppDrawer: View {
                 .accessibilityHint(app.windows.count > 1 ? "Choose a window." : "")
             }
         }
-        if !closedApps.isEmpty, !client.lockView {
+        if !closedApps.isEmpty {
             header("All apps").padding(.top, 2)
             ForEach(closedApps) { app in
                 DrawerRow(height: 46, highlighted: false, title: app.name, trailing: nil, action: {
@@ -3111,10 +3125,10 @@ struct AppDrawer: View {
         }
     }
 
-    private func windowRow(_ window: WindowInfo, current: Bool) -> some View {
+    private func windowRow(_ window: WindowInfo, current: Bool, showAppName: Bool = false) -> some View {
         let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return DrawerRow(height: 50, highlighted: current, title: title.isEmpty ? "Untitled window" : title,
-                         trailing: nil, markedCurrent: current, action: { select(window) }) {
+                         trailing: showAppName ? window.appName : nil, markedCurrent: current, action: { select(window) }) {
             Group {
                 if let preview = client.thumbnails[window.id] {
                     Image(uiImage: preview).resizable().aspectRatio(contentMode: .fill)
@@ -3172,7 +3186,7 @@ struct AppDrawer: View {
                 .font(.system(size: 18))
                 .foregroundStyle(Palette.muted)
             TextField("", text: $search,
-                      prompt: Text("Search apps on \(client.macName)").foregroundColor(Palette.muted))
+                      prompt: Text("Search apps and windows").foregroundColor(Palette.muted))
                 .font(.system(size: 15))
                 .foregroundStyle(Palette.text)
                 .textFieldStyle(.plain)
@@ -3222,8 +3236,8 @@ struct AppDrawer: View {
     }
 
     private func matches(_ name: String) -> Bool {
-        let query = search.trimmingCharacters(in: .whitespaces)
-        return query.isEmpty || name.range(of: query, options: .caseInsensitive) != nil
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || name.localizedStandardContains(query)
     }
 
     private func show(_ app: AppDrawerCatalog.OpenApp) {

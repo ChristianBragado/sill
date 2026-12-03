@@ -12,6 +12,15 @@ struct AppDrawerCatalog {
     let apps: [OpenApp]
     let currentWindowID: UInt32?
 
+    /// App-name matches already have a row with access to all of that app's windows.
+    func matchingWindowTitles(_ search: String) -> [WindowInfo] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        return apps.filter { !$0.name.localizedStandardContains(query) }
+            .flatMap(\.windows)
+            .filter { $0.title.localizedStandardContains(query) }
+    }
+
     init(windows: [WindowInfo], source: StreamSource, desktopFocus: UInt32?) {
         let groups = Dictionary(grouping: windows, by: \.bundleID)
         var seen = Set<String>()

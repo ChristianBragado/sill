@@ -27,4 +27,8 @@ expect(removed.currentWindowID == nil, "A stale focus ID cannot select a missing
 let empty = AppDrawerCatalog(windows: [], source: .none, desktopFocus: desktop.id)
 expect(empty.apps.isEmpty && empty.currentWindowID == nil, "A locked or cleared catalog has no available window")
 
+expect(oldHost.matchingWindowTitles("  Downl  ").map(\.id) == [downloads.id], "A title search opens the intended window directly")
+expect(oldHost.matchingWindowTitles("FINDER").isEmpty, "An app name has no duplicate window result")
+expect(oldHost.matchingWindowTitles("  ").isEmpty, "An empty search keeps the normal app list")
+
 print("app-drawer: grouped titles, stable IDs, exact current window and old hosts passed")

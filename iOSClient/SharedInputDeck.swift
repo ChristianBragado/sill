@@ -86,7 +86,7 @@ struct SharedInputDeck<Picture: View>: View {
             }
             Spacer(minLength: 0)
             if mode == .keyboard {
-                control("Trackpad", symbol: "rectangle.dotted", accessibilityLabel: "Switch to Trackpad") { choose(.trackpad) }
+                control("Trackpad", symbol: "rectangle.dashed", accessibilityLabel: "Switch to Trackpad") { choose(.trackpad) }
             } else {
                 control("Keyboard", symbol: "keyboard", accessibilityLabel: "Switch to Keyboard") { choose(.keyboard) }
             }
