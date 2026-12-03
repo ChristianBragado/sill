@@ -10,7 +10,7 @@ enum PracticeOutcome: String {
 }
 
 struct PracticeReading {
-    enum Step: Equatable { case open, answer, overview }
+    enum Step: Equatable { case open, answer, wholeView }
 
     static let rows = [
         ("Hilltop", "08:40"), ("Alder Pier", "09:20"), ("Harbor Point", "10:35"),
@@ -22,16 +22,15 @@ struct PracticeReading {
     private(set) var step: Step = .open
     private(set) var wrongAnswer = false
 
-    /// Only a real transition through Read and back to Overview finishes the lesson.
-    mutating func zoomChanged(isZoomed: Bool) -> Bool {
-        if isZoomed {
-            step = .answer
-        } else if step == .overview {
-            return true
-        } else {
-            step = .open
-            wrongAnswer = false
-        }
+    mutating func startReading() {
+        if step == .open { step = .answer }
+    }
+
+    /// The user must answer after using Read and then select 1× Whole View.
+    mutating func showWholeView() -> Bool {
+        if step == .wholeView { return true }
+        step = .open
+        wrongAnswer = false
         return false
     }
 
@@ -39,7 +38,7 @@ struct PracticeReading {
         guard step == .answer else { return }
         let schedule = Self.rows.first { $0.0 == Self.destination }
         wrongAnswer = choice != schedule?.1
-        if !wrongAnswer { step = .overview }
+        if !wrongAnswer { step = .wholeView }
     }
 }
 
@@ -127,6 +126,7 @@ struct PracticeFileMove {
     static let destination = CGRect(x: 0.57, y: 0.26, width: 0.34, height: 0.58)
     static let initialPointer = CGPoint(x: Self.source.midX, y: Self.source.midY)
     private(set) var pointer = initialPointer
+    private(set) var holding = false
     private(set) var carrying = false
     private(set) var movedFile = false
     private(set) var feedback: Feedback?
@@ -138,19 +138,23 @@ struct PracticeFileMove {
     mutating func apply(_ input: InputEvent) {
         guard !movedFile else { return }
         switch input {
-        case .key(0x29, true, _) where carrying:
-            retry(.cancelled)
+        case .key(0x29, true, _) where holding:
+            if carrying { retry(.cancelled) }
+            holding = false
         case .pointer(let action, let x, let y):
-            if action == .leftUp, !carrying { return }
+            if action == .leftUp, !holding { return }
             pointer = CGPoint(x: x, y: y)
             switch action {
             case .leftDragDown:
+                holding = true
                 carrying = Self.source.contains(pointer)
                 slid = false
                 feedback = carrying ? nil : .startOnFile
             case .move where carrying:
                 slid = slid || !Self.source.contains(pointer)
-            case .leftUp where carrying:
+            case .leftUp:
+                holding = false
+                guard carrying else { return }
                 if slid && Self.destination.contains(pointer) {
                     carrying = false
                     movedFile = true

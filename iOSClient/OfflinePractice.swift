@@ -148,7 +148,7 @@ struct OfflinePractice: View {
             switch lesson {
             case .read:
                 ReadPracticeScene(model: reading, zoom: zoom, height: paneHeight,
-                                  onToggle: toggleRead, onAnswer: { reading.answer($0) })
+                                  onRead: startReading, onLevel: chooseZoom, onAnswer: { reading.answer($0) })
             case .edit:
                 let instruction = Text(edit.instruction)
                     .font(.subheadline)
@@ -182,6 +182,7 @@ struct OfflinePractice: View {
                     .font(.subheadline)
                     .foregroundStyle(Palette.barLabel)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(spokenDragInstruction)
                 FilePracticeScene(fileMove: fileMove)
                     .frame(height: paneHeight)
             }
@@ -191,7 +192,8 @@ struct OfflinePractice: View {
 
     private func keyboard(for lesson: PracticeLesson) -> some View {
         PracticeKeyboardView(anchor: lesson == .edit ? editPointer : fileMove.pointer,
-                             reseed: lesson == .edit ? editReseed : fileMove.reseed) { event in
+                             reseed: lesson == .edit ? editReseed : fileMove.reseed,
+                             confirmed: lesson == .drag && fileMove.carrying) { event in
             guard outcomes[lesson] == nil else { return }
             switch lesson {
             case .edit:
@@ -214,13 +216,24 @@ struct OfflinePractice: View {
     private var dragInstruction: String {
         if fileMove.movedFile { return "Route Map is in Trips." }
         if fileMove.hoveringDestination { return "Tap Drop to move Route Map into Trips." }
-        if fileMove.carrying { return "Slide on the keys to move Route Map over Trips." }
+        if fileMove.carrying { return "The file preview shows what you picked up. Slide on the keys to move it over Trips." }
+        if fileMove.holding { return "No file was picked up. Tap Release or Cancel to try again." }
         switch fileMove.feedback {
         case .missed: return "Route Map is back in its spot. Tap Drag and try again."
         case .cancelled: return "Drag canceled. Tap Drag to try again."
         case .startOnFile: return "Slide the pointer onto Route Map, then tap Drag."
         case nil: return "Tap Drag on the keyboard to pick up Route Map."
         }
+    }
+
+    private var spokenDragInstruction: String {
+        if fileMove.carrying && !fileMove.hoveringDestination {
+            return "Route Map is picked up. Use the pointer actions on the Click button to move it over Trips. Trips is to the right of Route Map."
+        }
+        if !fileMove.holding && fileMove.feedback == .startOnFile {
+            return "Use the pointer actions on the Click button to move onto Route Map, then activate Drag."
+        }
+        return dragInstruction
     }
 
     private func selectEdit(_ point: CGPoint) {
@@ -230,10 +243,16 @@ struct OfflinePractice: View {
         edit.selectWord(at: EditPracticeScene.windowStart(edit) + index)
     }
 
-    private func toggleRead() {
-        zoom.toggleReading(video: ReadPracticeScene.artSize, logicalSize: ReadPracticeScene.artSize,
-                           intent: CGPoint(x: 0.49, y: 0.53), pointer: nil)
-        if reading.zoomChanged(isZoomed: zoom.zoom.isZoomed) {
+    private func startReading() {
+        let artSize = ReadPracticeScene.artSize
+        zoom.startReading(.init(intent: CGPoint(x: 0.49, y: 0.53), pointer: nil),
+                          video: artSize, logicalSize: artSize)
+        if zoom.zoom.isZoomed { reading.startReading() }
+    }
+
+    private func chooseZoom(_ level: CGFloat) {
+        zoom.setPictureZoom(level, video: ReadPracticeScene.artSize, documentWindow: false)
+        if level == StreamZoom.minScale && reading.showWholeView() {
             record(.completed, lesson: .read)
         }
     }
@@ -349,7 +368,8 @@ private struct ReadPracticeScene: View {
     let model: PracticeReading
     @ObservedObject var zoom: StreamZoomModel
     let height: CGFloat
-    let onToggle: () -> Void
+    let onRead: () -> Void
+    let onLevel: (CGFloat) -> Void
     let onAnswer: (String) -> Void
 
     var body: some View {
@@ -373,10 +393,15 @@ private struct ReadPracticeScene: View {
             }
             .frame(height: height)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(zoom.zoom.isZoomed
-                                ? "Weekend ferry timetable. Harbor Point departs at 10:35."
-                                : "Weekend ferry timetable. Use Read to magnify it.")
+            .accessibilityLabel("Weekend ferry timetable")
+            .accessibilityValue(zoom.zoom.isZoomed ? spokenTimetable : "Use Picture Zoom, then Read to magnify it.")
             .accessibilityIdentifier("practice-timetable")
+
+            CoverZoomControl(scale: zoom.zoom.scale,
+                             reading: .init(title: "Read", symbol: "arrow.up.left.and.arrow.down.right",
+                                            hint: "Magnify the ferry timetable.", perform: onRead),
+                             enabled: model.step != .wholeView || zoom.zoom.isZoomed, setLevel: onLevel)
+                .frame(maxWidth: .infinity, alignment: .trailing)
 
             if model.step == .answer {
                 ViewThatFits(in: .horizontal) {
@@ -390,29 +415,20 @@ private struct ReadPracticeScene: View {
                         .accessibilityIdentifier("practice-read-retry")
                 }
             }
-            Button(action: onToggle) {
-                Label(zoom.zoom.isZoomed ? "Overview" : "Read",
-                      systemImage: zoom.zoom.isZoomed
-                          ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .foregroundStyle(zoom.zoom.isZoomed ? Palette.accent : Palette.text)
-                    .background(zoom.zoom.isZoomed ? Palette.controlOpen : Palette.control, in: .rect(cornerRadius: 12))
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("practice-reading-toggle")
-            .disabled(model.step == .overview && !zoom.zoom.isZoomed)
         }
+    }
+
+    private var spokenTimetable: String {
+        PracticeReading.rows.map { "\($0.0) departs at \($0.1)." }.joined(separator: " ")
     }
 
     private var instruction: String {
         switch model.step {
-        case .open: "Tap Read to enlarge the small timetable."
+        case .open: "Open Aa (Picture Zoom), then tap Read to enlarge the timetable."
         case .answer: "What time does the ferry to Harbor Point depart?"
-        case .overview:
+        case .wholeView:
             zoom.zoom.isZoomed
-                ? "10:35 is correct. Tap Overview to return to the full timetable."
+                ? "10:35 is correct. Open Aa and choose 1× Whole View."
                 : "You found the departure and returned to the full timetable."
         }
     }
@@ -595,15 +611,18 @@ private struct FilePracticeScene: View {
                             .font(.caption2.weight(.semibold))
                     }
                 }
-                if fileMove.carrying {
-                    file
-                        .padding(6)
-                        .background(Palette.trackpad.opacity(0.85), in: .rect(cornerRadius: 8))
-                        .position(x: fileMove.pointer.x * size.width, y: fileMove.pointer.y * size.height - 18)
+                let hotspot = CGPoint(x: fileMove.pointer.x * size.width, y: fileMove.pointer.y * size.height)
+                if fileMove.carrying,
+                   let frame = LiftedFinderFile.frame(near: hotspot, in: CGRect(origin: .zero, size: size)) {
+                    PracticeLiftedFile()
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
                 if !fileMove.movedFile {
                     PracticePointer()
-                        .position(x: fileMove.pointer.x * size.width, y: fileMove.pointer.y * size.height)
+                        .position(x: hotspot.x, y: hotspot.y)
                 }
             }
             .clipShape(.rect(cornerRadius: 14))
@@ -613,7 +632,9 @@ private struct FilePracticeScene: View {
         .accessibilityLabel("Files")
         .accessibilityValue(fileMove.movedFile ? "Route Map in Trips"
                             : fileMove.hoveringDestination ? "Route Map over Trips"
-                            : fileMove.carrying ? "Dragging Route Map" : "Route Map beside Trips")
+                            : fileMove.carrying ? "Route Map picked up"
+                            : fileMove.holding ? "Mouse held. No file picked up."
+                            : "Route Map beside Trips")
         .accessibilityIdentifier("practice-files")
     }
 
@@ -639,6 +660,16 @@ private struct FilePracticeScene: View {
             }
             .position(x: rect.midX * size.width, y: rect.midY * size.height)
     }
+}
+
+private struct PracticeLiftedFile: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.layer.addSublayer(HEVCDisplayView.makeLiftedFileLayer())
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
 }
 
 private struct PracticePointer: View {
