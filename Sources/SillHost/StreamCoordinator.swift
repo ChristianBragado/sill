@@ -521,6 +521,12 @@ package final class StreamCoordinator {
         stage.mayWarp = { gate.reading != .offConsole }       // the cursor is the console's then, never moved from here
         stage.mayMakeDisplay = { !gate.locked }
         desktopStage.mayMakeDisplay = { !gate.locked }
+        desktopStage.onRecoveryFinished = { [weak self] in
+            guard let self else { return }
+            self.fitRecoveryPending = false
+            // Re-read the current device, request and source. The phone may have left or turned Fit off.
+            Task { @MainActor [weak self] in await self?.reconcileDesktopFit() }
+        }
         desktopStage.onLost = { [weak self] in
             guard let self, let session = self.fitSession else { return }
             self.failDesktopFit(session, reason: "macOS removed the fitted display.")
@@ -1817,7 +1823,8 @@ package final class StreamCoordinator {
     // MARK: Fitting the whole desktop
 
     private var wantedDesktopFit: FitRequest? {
-        guard !shuttingDown, !lockReading.locked, desktopFitNote == nil, let settledFit,
+        guard !shuttingDown, !lockReading.locked, !desktopStage.restoringReleasedDesktop,
+              desktopFitNote == nil, let settledFit,
               requestedFit?.owner == settledFit.owner, routes[settledFit.owner] != nil else { return nil }
         return settledFit
     }

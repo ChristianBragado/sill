@@ -14,8 +14,13 @@ extension DesktopFitStage {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(delay))
                     guard let self, !Task.isCancelled else { return }
-                    if self.preparingSession != nil || self.activeSession != nil || self.repairOnePass() {
+                    if self.preparingSession != nil || self.activeSession != nil {
                         self.cleanupTask = nil
+                        return
+                    }
+                    if self.repairOnePass() {
+                        self.cleanupTask = nil
+                        self.onRecoveryFinished?()
                         return
                     }
                     delay = min(2000, delay * 2)

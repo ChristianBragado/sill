@@ -18,6 +18,7 @@ final class DesktopFitStage {
     let store: DesktopFitStore
     let windows = DesktopFitWindows()
     var onLost: (() -> Void)?
+    var onRecoveryFinished: (() -> Void)?
     var mayMakeDisplay: (() -> Bool)?
 
     var journal: DesktopFitJournal?
@@ -35,6 +36,8 @@ final class DesktopFitStage {
     var preparingSession: UUID?
     var activeSession: UUID?
     var cleanupTask: Task<Void, Never>?
+    /// While this retry owns the old desktop, a newly connected device keeps its ordinary stream.
+    var restoringReleasedDesktop: Bool { cleanupTask != nil && preparingSession == nil && activeSession == nil }
     var removedAt: Date?
     var retiredDisplay: CGDirectDisplayID?
     var lastRepairError: String?
