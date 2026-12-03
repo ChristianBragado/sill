@@ -543,8 +543,9 @@ enum MockCatalog {
         // The photo harness uses the actual switch action and a matching synthetic host reply.
         if let fit = UserDefaults.standard.string(forKey: "SillMockDesktopFit") {
             switch fit {
-            case "on", "failed":
+            case "pending", "on", "failed":
                 client.setDesktopFit(true)
+                state.desktopFitActive = fit == "on"
                 state.stream?.onVirtualDisplay = fit == "on"
                 if fit == "failed" { state.desktopFitNote = "Couldn’t fit these windows. Showing the Mac display." }
             case "unsupported":

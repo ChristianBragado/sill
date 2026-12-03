@@ -66,17 +66,18 @@ extension StreamClient {
     /// can be on while the window streams in place), else by the Mac's Virtual Display setting as this
     /// device knows it. Every bar's Aa asks here.
     var textScaleOffersOff: Bool {
-        if fittedDesktopStreams { return false }
+        if desktopFitStatus == .active { return false }
         return TextScale.offersOff(virtualDisplay: settings.displayed?.virtualDisplay, streaming: active,
                             onVirtualDisplay: settings.host?.stream?.onVirtualDisplay)
     }
 
     /// Whether Aa can be used now: only while a window streams (`TextScale.selectable`; Noah,
     /// 2026-10-29). Every bar's Aa asks here, and the harness's `-SillScaleOpen`.
-    var textScaleSelectable: Bool { (fittedDesktopStreams || TextScale.selectable(streaming: active)) && !lockView }
+    var textScaleSelectable: Bool { (desktopFitStatus == .active || TextScale.selectable(streaming: active)) && !lockView }
 
-    var fittedDesktopStreams: Bool {
-        wantsDesktopFit && active == .desktop && settings.host?.stream?.onVirtualDisplay == true
+    var desktopFitStatus: DesktopFitStatus {
+        DesktopFitStatus(requested: wantsDesktopFit, desktopSelected: active == .desktop,
+                         confirmed: settings.host?.desktopFitActive, note: settings.host?.desktopFitNote)
     }
 
     /// What VoiceOver hears after a dimmed Aa: in the off-console view no window is sized (docs/off-console-plan.md).

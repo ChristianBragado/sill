@@ -1,3 +1,4 @@
 Sources/StreamProtocol/Viewport.swift
 Sources/StreamProtocol/StreamMessage.swift
 Sources/SillHost/DesktopFitRequest.swift
+iOSClient/DesktopFitStatus.swift

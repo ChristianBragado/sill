@@ -552,8 +552,10 @@ struct StreamScreen: View {
             // is for a host that restarted, or a window that was picked from the Mac's side.
             sendViewport()
         }
-        .onChange(of: client.connected) { _, up in
-            if up { sendViewport() }
+        // A cable or Wi-Fi handover replaces the connection even while connected stays true.
+        // A fit measurement waiting for the old connection must run again for the new one.
+        .onChange(of: client.connectedAt) { _, mark in
+            if mark != nil { sendViewport() }
         }
         // A hardware keyboard (docs/hardware-keyboard-plan.md §2): the input view takes the keyboard by
         // itself while one is attached and nothing open takes it, never as the person's own.

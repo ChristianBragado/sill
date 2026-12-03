@@ -319,12 +319,19 @@ struct HostSettingsPanel: View {
                     .disabled(!client.wantsDesktopFit && (client.settings.host?.supportsDesktopFit != true || client.lockView))
                     .rowFrame()
             }
-            if client.wantsDesktopFit, let note = client.settings.host?.desktopFitNote {
-                Footnote(text: note, warning: true)
-            } else if let host = client.settings.host, host.supportsDesktopFit != true {
-                Footnote(text: "Requires Sill Duo on the Mac.")
-            } else {
-                Footnote(text: "Move this Space’s windows to a desktop sized for this screen. Turn off to return to the Mac display.")
+            switch client.desktopFitStatus {
+            case .off:
+                if let host = client.settings.host, host.supportsDesktopFit != true {
+                    Footnote(text: "Requires Sill Duo on the Mac.")
+                } else {
+                    Footnote(text: "Fit this Space’s windows to this screen.")
+                }
+            case .requested:
+                Footnote(text: "Fit requested. The Mac has not confirmed a fitted desktop.")
+            case .active:
+                Footnote(text: "This screen is showing the fitted desktop. Turn off to return to the Mac display.")
+            case .fallback(let reason):
+                Footnote(text: reason, warning: true)
             }
             if let state = client.settings.host, let shown = client.settings.displayed {
                 if state.softwareEncoder {

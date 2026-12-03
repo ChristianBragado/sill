@@ -23,3 +23,12 @@ let rotated = Viewport(width: 504, height: 345, scale: 1.5, fitDesktop: true)
 precondition(Request.update(owner, from: 1, viewport: rotated, pairedHostOptIn: false)?.size == CGSize(width: 336, height: 230))
 precondition(Request.update(owner, from: 1, viewport: off, pairedHostOptIn: true) == nil)
 print("Passed desktop-fit ownership, host opt-in, panel rotation and text-scale checks.")
+
+let reason = "Using the existing display. The window could not be moved."
+precondition(DesktopFitStatus(requested: false, desktopSelected: true, confirmed: true, note: reason) == .off)
+precondition(DesktopFitStatus(requested: true, desktopSelected: true, confirmed: nil, note: nil) == .requested)
+precondition(DesktopFitStatus(requested: true, desktopSelected: true, confirmed: false, note: nil) == .requested)
+precondition(DesktopFitStatus(requested: true, desktopSelected: false, confirmed: true, note: nil) == .requested)
+precondition(DesktopFitStatus(requested: true, desktopSelected: true, confirmed: true, note: nil) == .active)
+precondition(DesktopFitStatus(requested: true, desktopSelected: true, confirmed: false, note: reason) == .fallback(reason))
+print("Passed client fit status for ordinary, pending, confirmed, fallback, old-host and window streams.")
