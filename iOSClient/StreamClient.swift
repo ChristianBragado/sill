@@ -285,6 +285,7 @@ final class StreamClient: ObservableObject {
     /// The previous source stays on screen until the Mac confirms a pick or a launch.
     private var blockedCompositionSource: StreamSource?
     private var desktopEditingApp: String?
+    private var desktopEditingContext: UUID?
     @Published var active: StreamSource = .none {
         didSet {
             // The pointer sprite shows nothing while nothing streams.
@@ -5203,9 +5204,12 @@ extension StreamClient {
     private func receiveMenus(_ m: MacMenu) {
         let (done, topChanged, refusal) = menus.receive(m, now: ProcessInfo.processInfo.systemUptime)
         if active == .desktop, topChanged, m.menus != nil {
-            let previousApp = desktopEditingApp
-            desktopEditingApp = m.bundleID ?? m.app
-            if previousApp != nil, previousApp != desktopEditingApp { invalidateEditingTarget() }
+            // TextEdit can move to a sibling document without changing its app or menu version.
+            let app = m.bundleID ?? m.app
+            let changed = desktopEditingApp != app || desktopEditingContext != m.shortcutContext
+            if desktopEditingApp != nil, changed { invalidateEditingTarget() }
+            desktopEditingApp = app
+            desktopEditingContext = m.shortcutContext
         }
         finishMenus(done)
         if topChanged {
