@@ -358,6 +358,7 @@ func countMode(_ c0: NWConnection) -> Never {
         if got != want { bad += 1 }
     }
     func inputs(_ n: Int) { for _ in 0..<n { seq += 1; link.send(message(.input, be32(seq))) } }
+    func scoped(_ id: UInt32, _ connection: NWConnection) { link.send(message(.input, be32(id)), on: connection) }
     func notInput() { link.send(message(.viewport, Data(#"{"width":1,"height":1}"#.utf8))) }
     func fence(_ from: NWConnection, _ to: NWConnection) -> Data {
         let nonce = randomNonce()
@@ -379,23 +380,30 @@ func countMode(_ c0: NWConnection) -> Never {
     _ = link.hold(c1)
     inputs(2)
     expect("two held", 5)
+    scoped(1001, c1)
+    expect("a keyboard event held for the current connection", 6)
     let c2 = connect()
     _ = link.adopt(c2)
-    expect("adopt restarts at the two held, which go out on the new connection first", 2)
+    expect("adopt keeps the two session-wide events and drops the old keyboard event", 2)
+    scoped(1002, c1)
+    expect("a late keyboard event from the old connection never counts", 2)
     inputs(1)
     expect("one more on it", 3)
     _ = link.hold(c2)
     inputs(2)
-    expect("two held on it", 5)
+    scoped(1003, c2)
+    expect("two ordinary events and a keyboard event held on it", 6)
     _ = link.unhold(c2)
-    expect("unhold leaves it: what was held goes out on the connection it was counted for", 5)
+    expect("unhold carries all three over the same connection", 6)
     let c3 = connect()
     let n3 = fence(c2, c3)
     inputs(2)
     expect("a second hand-over, two kept", 2)
+    scoped(1004, c3)
+    expect("a keyboard event queued behind the fence", 3)
     let c4 = connect()
     _ = fence(c3, c4)
-    expect("a hand-over while an earlier fence stands restarts at the two still waiting", 2)
+    expect("a second fenced hand-over drops that keyboard event and keeps ordinary events", 2)
     inputs(1)
     _ = link.hold(c4)
     inputs(1)
@@ -403,12 +411,13 @@ func countMode(_ c0: NWConnection) -> Never {
     let c5 = connect()
     _ = link.adopt(c5)
     expect("adopt with both fences up: all four wait for them, then go out on it", 4)
+    scoped(1005, c5)
     _ = link.fenceReturned(n3, on: c2)
-    expect("the first fence down", 4)
+    expect("the first fence down, with a keyboard event still waiting", 5)
     _ = link.release(c3)
-    expect("the second let go: the four go out", 4)
+    expect("the second let go: all five go out", 5)
     inputs(1)
-    expect("one more", 5)
+    expect("one more", 6)
     let c6 = connect()
     _ = fence(c5, c6)
     inputs(3)
@@ -445,10 +454,14 @@ func countMode(_ c0: NWConnection) -> Never {
         for c in script { c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in }) }
     }
     require("the stand-in reading every connection to its end") { stub.queue.sync { stub.finished.count >= connections.count } }
-    let want = [3, 3, 5, 0, 0, 5, 0, 2, 0, 2, 1]
+    let want = [3, 3, 6, 0, 0, 6, 0, 2, 0, 2, 1]
     let got = script.map { c in stubIndex(of: c).map { i in stub.queue.sync { stub.inputsOn[i] ?? 0 } } ?? -1 }
     print("count: the stand-in read \(got) inputs on the eleven connections, want \(want)")
     if got != want { bad += 1 }
+    let scopedReceived = stub.queue.sync { stub.arrived.filter { $0 >= 1000 }.sorted() }
+    let keptScoped: [UInt32] = [1003, 1005]
+    print("count: the stand-in read keyboard events \(scopedReceived), want \(keptScoped)")
+    if scopedReceived != keptScoped { bad += 1 }
     print(bad == 0 ? "PASS" : "FAIL")
     exit(bad == 0 ? 0 : 1)
 }
