@@ -34,8 +34,18 @@ struct DesktopFitWindows {
 
     /// A sticky window belongs to several Spaces. Moving it would disturb the others.
     func belongs(_ id: CGWindowID, to space: UInt64) -> Bool {
-        guard let connection, let ids = spaces?(connection(), 0x7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [UInt64] else { return false }
-        return ids == [space]
+        spaceIDs(of: id) == [space]
+    }
+
+    /// A sticky window may be focused without moving it. Nil when Space membership is unavailable.
+    func isInActiveSpace(_ id: CGWindowID, on display: CGDirectDisplayID) -> Bool? {
+        guard let key = Self.uuid(display), let active = activeSpace(key), let ids = spaceIDs(of: id), !ids.isEmpty else { return nil }
+        return ids.contains(active)
+    }
+
+    private func spaceIDs(of id: CGWindowID) -> [UInt64]? {
+        guard let connection else { return nil }
+        return spaces?(connection(), 0x7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [UInt64]
     }
 
     static func uuid(_ id: CGDirectDisplayID) -> String? {

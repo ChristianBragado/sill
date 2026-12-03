@@ -2075,9 +2075,9 @@ package final class StreamCoordinator {
               let display = desktopStreamDisplay, CGDisplayIsActive(display) != 0,
               let pid = catalog.window(id: id)?.owningApplication?.processID,
               let row = desktopStage.windows.visibleRow(id, pid: pid) else { return }
-        let frame = CGDisplayBounds(display)
-        guard !frame.isEmpty, canActOnCatalogPick(from: connection) else { return }
-        if row.frame.intersection(frame).isEmpty {
+        guard !CGDisplayBounds(display).isEmpty, canActOnCatalogPick(from: connection) else { return }
+        if !desktopShowsCatalogWindow(row, on: display) {
+            guard CGDisplayIsActive(display) != 0, canActOnCatalogPick(from: connection) else { return }
             gestureChords.forget()
             pendingLaunch = nil
             await handlePick(.window(id))
@@ -2088,7 +2088,7 @@ package final class StreamCoordinator {
         // AX may block while the lock, connection, or target window changes outside the main actor.
         guard let element = desktopStage.windows.exactElement(id, pid: pid),
               let current = desktopStage.windows.visibleRow(id, pid: pid),
-              CGDisplayIsActive(display) != 0, !current.frame.intersection(CGDisplayBounds(display)).isEmpty,
+              CGDisplayIsActive(display) != 0, desktopShowsCatalogWindow(current, on: display),
               canActOnCatalogPick(from: connection), activate(pid: pid),
               canActOnCatalogPick(from: connection) else { return }
         gestureChords.forget()
@@ -2097,6 +2097,11 @@ package final class StreamCoordinator {
         guard canActOnCatalogPick(from: connection) else { return }
         WindowSizer.makeKey(element)
         menuTargetChanged()
+    }
+
+    private func desktopShowsCatalogWindow(_ row: DesktopFitWindows.Row, on display: CGDirectDisplayID) -> Bool {
+        DesktopDisplays.showsCatalogWindow(row.frame, on: CGDisplayBounds(display))
+            && desktopStage.windows.isInActiveSpace(row.id, on: display) != false
     }
 
     private func canActOnCatalogPick(from connection: NWConnection) -> Bool {

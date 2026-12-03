@@ -166,6 +166,15 @@ public enum DesktopDisplays {
         candidates.first { $0.id == id }?.frame
     }
 
+    /// A catalog window can stay on Desktop if the capture shows at least half of it, or if the
+    /// window fills at least half of the capture. A narrow strip at a display edge qualifies for neither.
+    public static func showsCatalogWindow(_ window: CGRect, on display: CGRect) -> Bool {
+        let overlap = window.intersection(display)
+        guard !overlap.isEmpty else { return false }
+        let visible = overlap.width * overlap.height
+        return visible >= min(window.width * window.height, display.width * display.height) / 2
+    }
+
     /// Where the Mac's pointer goes after the Desktop moves to `frame`: its centre, so the device's arrow
     /// shows at once; nil when the pointer is already on it.
     public static func pointerTarget(pointer: CGPoint?, on frame: CGRect) -> CGPoint? {

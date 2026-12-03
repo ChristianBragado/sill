@@ -227,6 +227,19 @@ eq(D.landing(streaming: 99, among: c), nil, "the streamed display gone: none (th
 eq(D.landing(streaming: nil, among: c), nil, "no Desktop capture yet: none (the catalog's display then)")
 eq(D.landing(streaming: 54, among: c), nil, "Sill's own display is no stop: none")
 
+let catalogDisplay = CGRect(x: -1000, y: 0, width: 1000, height: 800)
+eq(D.showsCatalogWindow(CGRect(x: -950, y: 30, width: 750, height: 680), on: catalogDisplay),
+   true, "a contained catalog window stays in Desktop on a display left of the main display")
+eq(D.showsCatalogWindow(CGRect(x: -200, y: 30, width: 320, height: 680), on: catalogDisplay),
+   true, "a window that mostly appears on the captured display stays in Desktop")
+eq(D.showsCatalogWindow(CGRect(x: -30, y: 30, width: 320, height: 680), on: catalogDisplay),
+   false, "a window with only a thin strip on the captured display gets its own stream")
+eq(D.showsCatalogWindow(CGRect(x: 0, y: 30, width: 320, height: 680), on: catalogDisplay),
+   false, "a catalog window touching the display edge has no visible area there")
+eq(D.showsCatalogWindow(CGRect(x: -1400, y: -450, width: 2200, height: 1800), on: catalogDisplay),
+   true, "a window covering the entire display stays in Desktop")
+eq(D.showsCatalogWindow(.zero, on: catalogDisplay), false, "a window with no area has nothing to show")
+
 // MARK: The rate on a stop
 
 eq(D.rate(120, refreshHz: 60), 60, "a 60 Hz monitor, a 120 Hz iPad: 60 (its capture gives no more)")
