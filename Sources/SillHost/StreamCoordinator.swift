@@ -616,7 +616,7 @@ package final class StreamCoordinator {
             // re-encoded once the window has been still for 50 ms (HEVCEncoder.requestKeyframe).
             self?.encoderBox.current?.requestKeyframe()
         }
-        server.onClientDisconnected = { [weak self] connection in
+        server.onClientDisconnected = { [weak self] connection, releaseButtonsOnDisconnect in
             Task { @MainActor in
                 guard let self else { return }
                 self.clientFPS[ObjectIdentifier(connection)] = nil
@@ -638,11 +638,8 @@ package final class StreamCoordinator {
                 self.menus.clientLeft(connection)
                 self.clipboard.clientLeft(connection)
                 self.displayWake.forget(id)
-                // Its keys go up, and its buttons when the Mac no longer served it (`revoked`, read before
-                // it is forgotten below). Its input still held for an activation is judged as a departed
-                // device's from here on (`gone`: `leftWhileHeld`), and an identifier a later connection
-                // takes is never revoked.
-                self.releaseKeys(of: id)
+                // Input held for activation must finish before this connection releases its keys and buttons.
+                self.releaseKeys(of: id, releaseButtons: releaseButtonsOnDisconnect || self.revoked.contains(id))
                 self.revoked.remove(id)
                 self.status.update { $0.devices.removeAll { $0.id == id } }
                 // The last device at home left devices away behind: the away quality, at once.
@@ -2752,9 +2749,8 @@ package final class StreamCoordinator {
     private enum Held { case input(InputEvent, CGRect, KeyStrokes.Device), chord(keyCode: UInt16, flags: UInt64, device: KeyStrokes.Device) }
     private var heldInput: [Held] = []
     private var holdUntil: CFAbsoluteTime = 0
-    /// Devices that left while input was held: their keys go up after it (`releaseKeys`), and the
-    /// buttons of one the Mac no longer served (`revoked`).
-    private var leftWhileHeld: [(device: KeyStrokes.Device, revoked: Bool)] = []
+    /// Release held input in receive order, including when an activation outlives its connection.
+    private var leftWhileHeld: [(device: KeyStrokes.Device, releaseButtons: Bool)] = []
     /// How long held input waits for the app to become frontmost before it is replayed anyway.
     private static let activationTimeout: TimeInterval = 0.6
 
@@ -2835,20 +2831,18 @@ package final class StreamCoordinator {
         }
     }
 
-    /// A device left: the keys it still holds down on the Mac go up (InputInjector.releaseKeys), and
-    /// the buttons of one the Mac no longer served (`revoked`: RevokedInput.buttonsLetGo), after
-    /// whatever of its input is still held for an activation, so no up of its own is overtaken and no
-    /// down of its own comes after.
-    private func releaseKeys(of device: KeyStrokes.Device) {
-        let wasRevoked = revoked.contains(device)
-        if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { leftWhileHeld.append((device, wasRevoked)); return }
-        injector.releaseKeys(of: device, revoked: wasRevoked)
+    private func releaseKeys(of device: KeyStrokes.Device, releaseButtons: Bool) {
+        if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil {
+            leftWhileHeld.append((device, releaseButtons))
+            return
+        }
+        injector.releaseKeys(of: device, releaseButtons: releaseButtons)
     }
 
     private func releaseKeysOfDevicesThatLeft() {
         let left = leftWhileHeld
         leftWhileHeld = []
-        for (device, wasRevoked) in left { injector.releaseKeys(of: device, revoked: wasRevoked) }
+        for departure in left { injector.releaseKeys(of: departure.device, releaseButtons: departure.releaseButtons) }
     }
 
     /// Where a held key's repeat would land now (InputInjector.repeatLanding, KeyRepeat), as a

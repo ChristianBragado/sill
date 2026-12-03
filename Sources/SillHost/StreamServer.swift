@@ -151,6 +151,7 @@ final class StreamServer {
         /// Its hello said it shows a Mac's off-console view (`Hello.offConsoleView`; docs/off-console-plan.md):
         /// it is sent the view's window list (`broadcastList`), every other device the plain one.
         var viewsOffConsole = false
+        var releaseButtonsOnDisconnect = false
         init(_ c: NWConnection) { connection = c }
     }
 
@@ -188,7 +189,7 @@ final class StreamServer {
     /// Number of connected clients changed. Called on the network queue. Zero means the host can idle.
     var onClientCountChanged: ((Int) -> Void)?
     /// One connection ended (before `onClientCountChanged`), for per-client state such as its rate.
-    var onClientDisconnected: ((NWConnection) -> Void)?
+    var onClientDisconnected: ((NWConnection, Bool) -> Void)?
     /// The listener failed. Called on the network queue after "Listener failed: …" is printed.
     /// Unset, the process exits(1) as it always has (the CLI); the menu bar app sets it and keeps
     /// running with the failure in its menu. Set it only before `start()`.
@@ -1314,6 +1315,7 @@ final class StreamServer {
         print(DeviceGate.helloLine(hello, endpoint: "\(c.endpoint)"))
         // The Mac's sound goes only to a device that said it plays a codec this host makes.
         client.audioCodec = AudioCodec.choose(offered: hello.audio)
+        client.releaseButtonsOnDisconnect = hello.releaseButtonsOnDisconnect == true
         client.viewsOffConsole = (hello.offConsoleView ?? 0) >= LockedMac.viewGeneration
         updateAudioListeners()
         onClientHello?(c, hello)
@@ -1414,7 +1416,7 @@ final class StreamServer {
         heardLock.lock(); heardAt[id] = nil; heardLock.unlock()
         pointerWatch?.clientLeft(id)
         print("Client left: \(client.connection.endpoint)")
-        onClientDisconnected?(client.connection)
+        onClientDisconnected?(client.connection, client.releaseButtonsOnDisconnect)
         onClientCountChanged?(clients.count)
         updateTicking()
         updateSweep()

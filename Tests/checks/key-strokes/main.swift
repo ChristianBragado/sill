@@ -903,9 +903,9 @@ struct Board {
     /// when the Mac no longer served it (InputInjector.releaseKeys, RevokedInput.buttonsLetGo), where the
     /// pointer is.
     var buttonsLetGo = 0
-    mutating func leave(_ d: ObjectIdentifier, revoked: Bool = false) {
+    mutating func leave(_ d: ObjectIdentifier, revoked: Bool = false, releaseButtonsOnDisconnect: Bool = false) {
         for s in keys.release(d) { post(s, for: d) }
-        for a in RevokedInput.buttonsLetGo(by: d, revoked: revoked, leftOwner: leftOwner, rightOwner: rightOwner) {
+        for a in RevokedInput.buttonsLetGo(by: d, releaseButtons: revoked || releaseButtonsOnDisconnect, leftOwner: leftOwner, rightOwner: rightOwner) {
             apply(.pointer(a, x: 0.4, y: 0.4), from: d, placed: false); buttonsLetGo += 1
         }
     }
@@ -1222,16 +1222,27 @@ do {
     h.replay()
     check(whats(h.board.posted, from: mark) == ["left up where the pointer is"] && h.board.leftOwner == nil,
           "removed and gone while its input was held: its button up after the replay: \(whats(h.board.posted, from: mark))")
-    // Not removed: a device that leaves keeps its button down, as before.
+    // The shared keyboard opts into release on ordinary loss. A replacement connection may already
+    // own a different button when the old disconnect callback is delivered.
+    let oldTouch = newDevice(), newTouch = newDevice()
+    var touchBoard = Board()
+    touchBoard.apply(.pointer(.leftDown, x: 0.5, y: 0.5), from: oldTouch)
+    touchBoard.apply(.pointer(.rightDown, x: 0.5, y: 0.5), from: newTouch)
+    touchBoard.leave(oldTouch, releaseButtonsOnDisconnect: true)
+    check(touchBoard.leftOwner == nil && touchBoard.rightOwner == newTouch && touchBoard.buttonsLetGo == 1,
+          "cellular loss releases just the departed touch drag")
+    touchBoard.leave(oldTouch, releaseButtonsOnDisconnect: true)
+    check(touchBoard.buttonsLetGo == 1, "duplicate disconnect sends no extra mouse up")
+    // Older clients carry a drag across a transport change.
     let F = newDevice(); h.connected.insert(F)
     h.receive(.pointer(.rightDown, x: 0.5, y: 0.5), from: F)
     mark = h.board.posted.count
     h.leave(F)
     check(whats(h.board.posted, from: mark).isEmpty && h.board.rightOwner == F, "a device that leaves unremoved keeps its button down, as before")
-    check(RevokedInput.buttonsLetGo(by: F, revoked: true, leftOwner: F, rightOwner: F) == [.leftUp, .rightUp]
-          && RevokedInput.buttonsLetGo(by: F, revoked: true, leftOwner: nil, rightOwner: nil).isEmpty
-          && RevokedInput.buttonsLetGo(by: F, revoked: false, leftOwner: F, rightOwner: F).isEmpty
-          && RevokedInput.buttonsLetGo(by: F, revoked: true, leftOwner: A, rightOwner: B).isEmpty,
+    check(RevokedInput.buttonsLetGo(by: F, releaseButtons: true, leftOwner: F, rightOwner: F) == [.leftUp, .rightUp]
+          && RevokedInput.buttonsLetGo(by: F, releaseButtons: true, leftOwner: nil, rightOwner: nil).isEmpty
+          && RevokedInput.buttonsLetGo(by: F, releaseButtons: false, leftOwner: F, rightOwner: F).isEmpty
+          && RevokedInput.buttonsLetGo(by: F, releaseButtons: true, leftOwner: A, rightOwner: B).isEmpty,
           "buttonsLetGo: both of a removed device's own buttons, none of another's, none when not removed")
 }
 // Input held for an activation: removed while it waited, the device's held input and its gesture go no

@@ -354,12 +354,11 @@ package enum RevokedInput {
     /// is, after its keys (InputInjector.releaseKeys). A device the Mac no longer served (`revoked`) lets
     /// go of a button whose down it made last (`leftOwner`, `rightOwner`, nil while the button is up):
     /// its up would still have gone (`stillGoes`), but its connection closed first (a drag the Mac's user
-    /// cut off), and left down the button would make every later move, any device's, a drag. Any other
-    /// device's buttons stay as they are when it leaves, as before: its session may go on over another
-    /// connection (a move to the cable or to Wi-Fi), whose up lets go of it.
-    package static func buttonsLetGo(by device: KeyStrokes.Device, revoked: Bool,
+    /// cut off), and left down the button would make every later move, any device's, a drag. The shared keyboard also requests release on departure. Older clients may
+    /// carry a drag across a change of transport.
+    package static func buttonsLetGo(by device: KeyStrokes.Device, releaseButtons: Bool,
                                      leftOwner: KeyStrokes.Device?, rightOwner: KeyStrokes.Device?) -> [PointerAction] {
-        guard revoked else { return [] }
+        guard releaseButtons else { return [] }
         return (leftOwner == device ? [.leftUp] : []) + (rightOwner == device ? [.rightUp] : [])
     }
 }

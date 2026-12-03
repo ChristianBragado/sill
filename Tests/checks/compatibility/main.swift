@@ -181,6 +181,9 @@ struct OldClientStats: Codable, Equatable {
 struct OldChange: Codable, Equatable {
     var token: Int?; var maxFPS: Int?; var bitrate: Int?; var captureScale: Double?; var prioritizeSpeed: Bool?; var virtualDisplay: Bool?; var directWireless: Bool?
 }
+let touchHello = Hello(releaseButtonsOnDisconnect: true)
+check(Wire.decode(Hello.self, from: Wire.encode(touchHello)) == touchHello, "touch drag release survives the wire")
+check(Wire.decode(OldHello.self, from: Wire.encode(touchHello)) == OldHello(), "older hosts ignore the drag preference")
 let soundHello = Hello(appVersion: "0.6", build: "7", protocol: 1, device: "iPad (iPad14,1)", audio: AudioCodec.devicePlays)
 check(json(soundHello) == #"{"appVersion":"0.6","audio":["aac-eld"],"build":"7","device":"iPad (iPad14,1)","protocol":1}"#,
       "the hello lists its codecs under \"audio\": \(json(soundHello))")
