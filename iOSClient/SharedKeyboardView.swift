@@ -15,6 +15,21 @@ struct SharedKeyboardView: UIViewRepresentable {
     static func dismantleUIView(_ view: SharedKeyboardSurface, coordinator: ()) { view.cancelInput() }
 }
 
+struct PracticeKeyboardView: UIViewRepresentable {
+    let anchor: CGPoint
+    let reseed: Int
+    let onInput: (InputEvent) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+
+    func makeUIView(context: Context) -> SharedKeyboardSurface { SharedKeyboardSurface() }
+
+    func updateUIView(_ view: SharedKeyboardSurface, context: Context) {
+        view.bindPractice(anchor: anchor, reseed: reseed, active: scenePhase == .active, onInput: onInput)
+    }
+
+    static func dismantleUIView(_ view: SharedKeyboardSurface, coordinator: ()) { view.endPractice() }
+}
+
 /// The entire keyboard is one multitouch surface. The visible caps are also individually
 /// activatable accessibility elements, so VoiceOver does not need to simulate raw touches.
 final class SharedKeyboardSurface: UIView {
@@ -36,9 +51,16 @@ final class SharedKeyboardSurface: UIView {
         }
     }
 
+    private struct PracticeDestination {
+        var anchor: CGPoint
+        let reseed: Int
+        let send: (InputEvent) -> Void
+    }
+
     private var model = SharedKeyboardGestures()
     private weak var client: StreamClient?
     private var session: Date?
+    private var practice: PracticeDestination?
     private var active = false
     private var ids: [ObjectIdentifier: Int] = [:]
     private var nextID = 0
@@ -105,13 +127,34 @@ final class SharedKeyboardSurface: UIView {
             cursor = PadCursor()
             client.onSharedKeyboardInputInvalidated = { [weak self] in self?.cancelInput() }
         }
+        setActive(active)
+        #if DEBUG
+        if active { client.keyboardCheck?.start(on: self, client: client) }
+        #endif
+    }
+
+    func bindPractice(anchor: CGPoint, reseed: Int, active: Bool, onInput: @escaping (InputEvent) -> Void) {
+        if let practice, practice.reseed != reseed {
+            // A reset has already discarded the preceding lesson's input.
+            model = SharedKeyboardGestures()
+            ids.removeAll()
+            held = []
+            refreshCaps()
+        }
+        practice = PracticeDestination(anchor: anchor, reseed: reseed, send: onInput)
+        setActive(active)
+    }
+
+    func endPractice() {
+        setActive(false)
+        practice = nil
+    }
+
+    private func setActive(_ active: Bool) {
         if !active && self.active { cancelInput() }
         self.active = active
         isUserInteractionEnabled = active
         accessibilityElementsHidden = !active
-        #if DEBUG
-        if active { client.keyboardCheck?.start(on: self, client: client) }
-        #endif
     }
 
     override func didMoveToWindow() {
@@ -120,6 +163,10 @@ final class SharedKeyboardSurface: UIView {
     }
 
     @objc func cancelInput() {
+        // Practice treats a normal button release as a click, so cancel even before a drag starts.
+        if practice != nil && model.primary.isDown && !model.primary.showsDrag {
+            apply([.escape])
+        }
         apply(model.cancelAll())
         ids.removeAll()
         currentClient?.trackpadFingers(0)
@@ -345,7 +392,7 @@ final class SharedKeyboardSurface: UIView {
             case .key(let key): keyReleased(key)
             case .modifier(let usage, let down): modifier(usage, down: down)
             case .primary(let down): pointer(down ? .leftDown : .leftUp)
-            case .dragDown: pointer(.dragDown(supported: currentClient?.hostFreshDrag == true))
+            case .dragDown: pointer(.dragDown(supported: practice != nil || currentClient?.hostFreshDrag == true))
             case .secondaryClick: pointer(.rightDown); pointer(.rightUp)
             case .escape:
                 send(.key(hidUsage: 0x29, down: true, modifiers: 0))
@@ -358,8 +405,9 @@ final class SharedKeyboardSurface: UIView {
                 pointer(.move)
             case .scrollBegan:
                 catchUp()
-                scrollFactor = CGFloat(ScrollDirection.factor(.pad, reversed: StreamClient.reverseScrollOn))
-                currentClient?.setOwnPointer(cursor.cursor, from: .trackpad)
+                let reversed = practice == nil && StreamClient.reverseScrollOn
+                scrollFactor = CGFloat(ScrollDirection.factor(.pad, reversed: reversed))
+                publishCursor()
                 send(.scrollGesture(.began, x: cursor.cursor.x, y: cursor.cursor.y))
             case .scroll(let delta):
                 guard bounds.width > 0, bounds.height > 0 else { continue }
@@ -382,34 +430,58 @@ final class SharedKeyboardSurface: UIView {
     }
 
     private func adoptAnchor() {
-        if let f = currentClient?.pointerFeedState { cursor.adopt(anchor: f.anchor, reseeds: f.reseeds) }
+        if let practice {
+            cursor.adopt(anchor: practice.anchor, reseeds: practice.reseed)
+        } else if let f = currentClient?.pointerFeedState {
+            cursor.adopt(anchor: f.anchor, reseeds: f.reseeds)
+        }
     }
 
     private func catchUp() {
-        if let f = currentClient?.pointerFeedState { cursor.catchUp(anchor: f.anchor, reseeds: f.reseeds) }
+        if let practice {
+            cursor.catchUp(anchor: practice.anchor, reseeds: practice.reseed)
+        } else if let f = currentClient?.pointerFeedState {
+            cursor.catchUp(anchor: f.anchor, reseeds: f.reseeds)
+        }
     }
 
     private func pointer(_ action: PointerAction) {
-        guard let currentClient else { return }
+        guard hasDestination else { return }
         catchUp()
-        currentClient.setOwnPointer(cursor.cursor, from: .trackpad)
+        publishCursor()
         send(.pointer(action, x: cursor.cursor.x, y: cursor.cursor.y))
+    }
+
+    private func publishCursor() {
+        if practice != nil {
+            practice?.anchor = cursor.cursor
+        } else {
+            currentClient?.setOwnPointer(cursor.cursor, from: .trackpad)
+        }
     }
 
     private var currentClient: StreamClient? {
         // On a lost connection the host releases every key and button for that peer.
         // A view leaving late must never apply its final ups to a replacement connection.
-        guard let client, client.connected, client.connectedAt == session else { return nil }
+        guard practice == nil, let client, client.connected, client.connectedAt == session else { return nil }
         return client
     }
 
-    private func send(_ event: InputEvent) { currentClient?.sendSharedKeyboardInput(event) }
+    private var hasDestination: Bool { practice != nil || currentClient != nil }
+
+    private func send(_ event: InputEvent) {
+        if let practice {
+            practice.send(event)
+        } else {
+            currentClient?.sendSharedKeyboardInput(event)
+        }
+    }
 
     // MARK: Assistive activation
 
     @discardableResult
     private func activate(_ target: Target) -> Bool {
-        guard active, currentClient != nil else { return false }
+        guard active, hasDestination else { return false }
         adoptAnchor()
         let previous = model.primary
         let action = target == .secondary && previous.showsDrag ? .cancel : target
@@ -441,7 +513,7 @@ final class SharedKeyboardSurface: UIView {
         for (label, dx, dy) in [("Move pointer left", -1, 0), ("Move pointer right", 1, 0),
                                  ("Move pointer up", 0, -1), ("Move pointer down", 0, 1)] {
             actions.append(.init(name: label) { [weak self] _ in
-                guard let self, self.active, self.currentClient != nil else { return false }
+                guard let self, self.active, self.hasDestination else { return false }
                 self.adoptAnchor()
                 let step = 0.03 / TrackpadSurface.travel
                 let delta = CGPoint(x: CGFloat(dx) * self.bounds.width * step, y: CGFloat(dy) * self.bounds.height * step)
@@ -454,7 +526,7 @@ final class SharedKeyboardSurface: UIView {
     }
 
     private func accessScroll(_ direction: CGFloat) -> Bool {
-        guard active, currentClient != nil, !model.primary.isDown else { return false }
+        guard active, hasDestination, !model.primary.isDown else { return false }
         adoptAnchor()
         apply([.scrollBegan, .scroll(CGPoint(x: 0, y: direction * bounds.height * 0.35)), .scrollEnded])
         return true

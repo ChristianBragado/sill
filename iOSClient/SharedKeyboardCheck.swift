@@ -242,11 +242,53 @@ final class SharedKeyboardCheck {
             await check("Legacy host gets an ordinary down for Drag") { events in
                 actions(events) == [.leftDown, .leftUp] && events.count == 2
             }
+
+            let practice = SharedKeyboardSurface(frame: view.bounds)
+            var local: [InputEvent] = []
+            let anchor = CGPoint(x: 0.25, y: 0.6)
+            let trackLocal: (InputEvent) -> Void = { local.append($0) }
+            practice.bindPractice(anchor: anchor, reseed: 1, active: true, onInput: trackLocal)
+            practice.layoutIfNeeded()
+            func practiceDown(_ name: String) throws -> Contact {
+                guard let cap = practice.subviews.first(where: { $0.accessibilityIdentifier == "shared-key-" + name }),
+                      !cap.bounds.isEmpty else { throw MissingCap(name: name) }
+                let touch = Contact()
+                touch.point = CGPoint(x: cap.frame.midX, y: cap.frame.midY)
+                practice.touchesBegan([touch], with: nil)
+                return touch
+            }
+            let letter = try practiceDown("a")
+            practice.touchesEnded([letter], with: nil)
+            let dragLatch = try practiceDown("Drag")
+            practice.touchesEnded([dragLatch], with: nil)
+            let slide = try practiceDown("a")
+            slide.point.x += practice.bounds.width * 2
+            practice.touchesMoved([slide], with: nil)
+            practice.touchesEnded([slide], with: nil)
+            practice.endPractice()
+            let dragEvents = Array(local.dropFirst())
+            let dragPassed = local.first == .text("a")
+                && dragEvents.first == .pointer(.leftDragDown, x: 0.25, y: 0.6)
+                && dragEvents.dropFirst().first == .pointer(.move, x: 1, y: 0.6)
+                && canceledDrag(dragEvents, after: [.leftDragDown, .move])
+            results.append(Result(name: "Practice sends normalized input locally and cancels a latched drag on teardown",
+                                  passed: dragPassed, inputs: local))
+
+            local.removeAll()
+            practice.bindPractice(anchor: anchor, reseed: 2, active: true, onInput: trackLocal)
+            let pendingClick = try practiceDown("Primary click")
+            practice.bindPractice(anchor: anchor, reseed: 2, active: false, onInput: trackLocal)
+            practice.touchesEnded([pendingClick], with: nil)
+            await drainInput()
+            let (unexpectedLiveInput, valid) = take()
+            results.append(Result(name: "Practice cancels a pending click on inactivity without reaching the live client",
+                                  passed: valid && unexpectedLiveInput.isEmpty && canceledDrag(local, after: [.leftDown]),
+                                  inputs: local))
         } catch { errorMessage = String(describing: error) }
 
         collect(false)
         let runID = UserDefaults.standard.string(forKey: "SillKeyboardCheckRun").flatMap(UUID.init(uuidString:)) ?? UUID()
-        let receipt = Receipt(runID: runID, passed: results.count == 11 && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
+        let receipt = Receipt(runID: runID, passed: results.count == 13 && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
         do {
             let url = URL.cachesDirectory.appending(path: "SillSharedKeyboardCheck.json")
             try JSONEncoder().encode(receipt).write(to: url, options: .atomic)
