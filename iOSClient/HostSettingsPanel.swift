@@ -324,12 +324,12 @@ struct HostSettingsPanel: View {
                 if let host = client.settings.host, host.supportsDesktopFit != true {
                     Footnote(text: "Requires Sill Duo on the Mac.")
                 } else {
-                    Footnote(text: "Fit this Space’s windows to this screen.")
+                    Footnote(text: "Move windows from the Mac’s current Space onto the Duo. Turn Fit off to bring them back.")
                 }
             case .requested:
                 Footnote(text: "Fit requested. The Mac has not confirmed a fitted desktop.")
             case .active:
-                Footnote(text: "This screen is showing the fitted desktop. Turn off to return to the Mac display.")
+                Footnote(text: "This screen is showing the fitted desktop. Turn Fit off or disconnect to return its windows to the Mac.")
             case .fallback(let reason):
                 Footnote(text: reason, warning: true)
             }
