@@ -90,6 +90,9 @@ final class SharedKeyboardSurface: UIView {
         self.active = active
         isUserInteractionEnabled = active
         accessibilityElementsHidden = !active
+        #if DEBUG
+        if active { client.keyboardCheck?.start(on: self, queue: client.queue) }
+        #endif
     }
 
     override func didMoveToWindow() {

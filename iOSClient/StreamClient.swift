@@ -835,6 +835,7 @@ final class StreamClient: ObservableObject {
     /// Harness connect cases: the discovery state is seeded, no browser ever runs, and Search Nearby
     /// or a row's tap only change what is shown.
     var mockDiscovery = false
+    var keyboardCheck: SharedKeyboardCheck?
     #endif
 
     // Sessions and reconnecting (main thread; StreamClient+Remote.swift).
@@ -4006,6 +4007,13 @@ final class StreamClient: ObservableObject {
     /// Any client → host message. Extensions (viewport, client stats) use this; frames never go this way.
     func send(_ kind: StreamMessageKind, payload: Data) {
         let message = StreamMessage(kind: kind, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: payload)
+        #if DEBUG
+        // Only the layout harness's isolated mock installs this receiver. Its messages never reach a connection.
+        if let keyboardCheck {
+            keyboardCheck.receive(message.serialized())
+            return
+        }
+        #endif
         link.send(message.serialized())
     }
 
@@ -4118,9 +4126,7 @@ final class StreamClient: ObservableObject {
     }
 
     private func send(_ kind: StreamMessageKind, _ payload: Data) {
-        let message = StreamMessage(kind: kind, timestamp: Date().timeIntervalSince1970,
-                                    isKeyframe: false, payload: payload)
-        link.send(message.serialized())
+        send(kind, payload: payload)
     }
 
     /// A pick, a launch, a window's button or a menu item, behind the input already on its way

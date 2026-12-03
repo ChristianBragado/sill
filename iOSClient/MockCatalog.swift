@@ -62,6 +62,7 @@ enum MockCatalog {
         // Never browses, not even after the panel's Disconnect, when a remembered Mac would look
         // missing from a network the mock never looked at.
         client.mockDiscovery = true
+        if SharedKeyboardCheck.requested { client.keyboardCheck = SharedKeyboardCheck() }
         client.connected = true
         // `-SillMockMacName <name>`: another name for the mock Mac (a long one for the clipboard's chip, #215).
         let macName = UserDefaults.standard.string(forKey: "SillMockMacName") ?? "Mac mini"
