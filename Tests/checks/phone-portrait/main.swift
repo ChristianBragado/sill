@@ -760,22 +760,25 @@ for rule in largerRules {
 
 do {
     let cover = L(size: CGSize(width: 382, height: 678))
-    let target = cover.readingRowButtonWidth ?? 0
-    check("The physical Duo cover fits Read in row 1 with six 44 pt touch targets",
+    let target = cover.coverRowButtonWidth(actions: 2) ?? 0
+    check("The physical Duo cover fits Picture Zoom and Read together with seven 44 pt touch targets",
           target >= 44 && cover.row1.height >= 44
-            && near(6 * target + 5 * L.gap, cover.row1.width)
+            && near(7 * target + 6 * L.coverRowGap(actions: 2), cover.row1.width)
             && cover.row1.minY >= cover.picture.maxY)
     let minimumSix = L(size: CGSize(width: 332, height: 600))
     check("The Aa ruler gets the space to its left in the six-button row",
-          minimumSix.readingRowRulerStep == L.maxRulerStep && minimumSix.readingRowRulerStep > minimumSix.rulerStep)
+          minimumSix.coverRowRulerStep(actions: 1) == L.maxRulerStep
+            && minimumSix.coverRowRulerStep(actions: 1) > minimumSix.rulerStep)
 
     let narrow = L(size: CGSize(width: 320, height: 548))
-    let besideMenus = narrow.readingButtonInStrip(showingMenus: true)
-    let alone = narrow.readingButtonInStrip(showingMenus: false)
-    check("On a narrow phone Read moves next to the thumbnails and leaves room for Menus",
-          narrow.readingRowButtonWidth == nil
-            && besideMenus.width >= 44 && besideMenus.height >= 44 && narrow.strip.contains(besideMenus)
-            && besideMenus.maxX + L.gap <= narrow.menus.minX && alone == narrow.menus)
+    let besideMenus = narrow.coverActionsInStrip(count: 2, showingMenus: true)
+    let alone = narrow.coverActionsInStrip(count: 2, showingMenus: false)
+    check("On a narrow cover both actions move together and leave room for Menus and thumbnails",
+          narrow.coverRowButtonWidth(actions: 2) == nil && narrow.menus.width >= 44
+            && besideMenus.height >= 44 && narrow.strip.contains(besideMenus)
+            && besideMenus.minX - narrow.strip.minX >= 80
+            && near(besideMenus.width, 2 * narrow.menus.width + L.gap)
+            && near(besideMenus.maxX + L.gap, narrow.menus.minX) && alone.maxX == narrow.menus.maxX)
 }
 
 print("\(passes) passed, \(fails) failed")

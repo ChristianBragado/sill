@@ -562,16 +562,20 @@ final class StreamZoomModel: ObservableObject {
     private var startedWithRead = false
     private var readingVideo: CGSize = .zero
     private var readingLogicalSize: CGSize?
+    private var picturePreset: StreamZoom.PicturePreset?
+    private var presetVideo: CGSize = .zero
 
     /// A manual pinch takes over a Read crop as soon as it changes the picture.
     func set(_ new: StreamZoom) {
         guard new != zoom else { return }
         reading = nil
+        picturePreset = nil
         zoom = new
     }
 
     func reset() {
         reading = nil
+        picturePreset = nil
         startedWithRead = false
         var next = zoom
         next.reset()
@@ -594,6 +598,7 @@ final class StreamZoomModel: ObservableObject {
     func startReading(_ focus: StreamZoom.Reading, video: CGSize, logicalSize: CGSize?) {
         let next = focus.zoom(in: zoom.pane, video: video, logicalSize: logicalSize)
         guard next.isZoomed else { return }
+        picturePreset = nil
         reading = focus
         startedWithRead = true
         readingVideo = video
@@ -611,12 +616,37 @@ final class StreamZoomModel: ObservableObject {
         if !awaitingCapture { publish(reading.zoom(in: zoom.pane, video: video, logicalSize: logicalSize)) }
     }
 
+    func setPictureZoom(_ scale: CGFloat, video: CGSize) {
+        if scale == StreamZoom.minScale {
+            reset()
+            return
+        }
+        let preset = picturePreset?.choosing(scale)
+            ?? StreamZoom.PicturePreset(scale: scale, current: zoom, video: video)
+        guard let preset else { return }
+        let next = preset.zoom(in: zoom.pane, video: video)
+        guard next.isZoomed else { return }
+        reading = nil
+        startedWithRead = false
+        picturePreset = preset
+        presetVideo = video
+        publish(next)
+    }
+
+    func updatePictureZoom(video: CGSize) {
+        guard let picturePreset, video != .zero, video != presetVideo else { return }
+        presetVideo = video
+        publish(picturePreset.zoom(in: zoom.pane, video: video))
+    }
+
     /// Read uses the same normalized anchor in the new video rect. A manual zoom keeps its usual
     /// proportional pane offset.
     func paneResized(to size: CGSize) {
         guard size.width > 0, size.height > 0, size != zoom.pane else { return }
         if let reading {
             publish(reading.zoom(in: size, video: readingVideo, logicalSize: readingLogicalSize))
+        } else if let picturePreset {
+            publish(picturePreset.zoom(in: size, video: presetVideo))
         } else {
             var next = zoom
             next.resized(to: size)

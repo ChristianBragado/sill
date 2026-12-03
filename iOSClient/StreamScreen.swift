@@ -599,6 +599,7 @@ struct StreamScreen: View {
                 zoom.resetReading()
                 client.clearReadingIntent()
             } else {
+                zoom.updatePictureZoom(video: size)
                 zoom.updateReading(video: size, logicalSize: client.readingSize)
             }
         }
@@ -1441,7 +1442,8 @@ struct StreamScreen: View {
                                 overlay.showSystemKeyboardOnJoin = true
                                 inputDeck = nil
                             }, close: { inputDeck = nil }) {
-                deckPicture(size: size, readingCover: showsReading && isReadingCover(duo, posture: posture))
+                let cover = isReadingCover(duo, posture: posture)
+                deckPicture(size: size, readingCover: showsReading && cover, zoomCover: pictureReady && cover)
             }
         } else {
             ordinaryLayout(duo, size: size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden,
@@ -1449,20 +1451,26 @@ struct StreamScreen: View {
         }
     }
 
-    private func deckPicture(size: CGSize, readingCover: Bool) -> some View {
+    private func deckPicture(size: CGSize, readingCover: Bool, zoomCover: Bool) -> some View {
         VStack(spacing: 0) {
             ZStack(alignment: .bottomTrailing) {
                 liveContentArea(bar: .compact, screen: size, hidden: false, room: .zero, bookPage: nil, forDeck: true)
-                if !readingCover && !drawerOpen && pictureReady {
+                if !readingCover && !zoomCover && !drawerOpen && pictureReady {
                     StreamReadingButton(client: client, zoom: zoom, overviewOnly: true)
                         .padding(14)
                 }
             }
-            if readingCover {
-                StreamReadingButton(client: client, zoom: zoom)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 8)
-                    .background(Color.black)
+            if readingCover || zoomCover {
+                HStack(spacing: 8) {
+                    if zoomCover { CoverPictureZoomButton(zoom: zoom, client: client, enabled: !drawerOpen) }
+                    StreamReadingButton(client: client, zoom: zoom, overviewOnly: !readingCover)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 8)
+                .background(Color.black)
+                .opacity(drawerOpen ? 0 : 1)
+                .allowsHitTesting(!drawerOpen)
+                .accessibilityHidden(drawerOpen)
             }
         }
     }
@@ -1498,8 +1506,9 @@ struct StreamScreen: View {
         case .innerPortrait:
             portrait(metrics: .regular, hidden: hidden, room: room, preview: preview)
         case .outerPortrait:
+            let cover = isReadingCover(duo, posture: posture)
             portrait(metrics: DuoLayout.phoneArrangement ? .phone : .compact, largerKeyboard: largerKeyboard,
-                     showsReading: showsReading && isReadingCover(duo, posture: posture),
+                     showsReading: showsReading && cover, showsPictureZoom: pictureReady && cover,
                      hidden: hidden, room: room, preview: preview)
         }
     }
@@ -1895,7 +1904,7 @@ struct StreamScreen: View {
     /// `largerKeyboard`: Larger Picture's keyboard on a phone (see `body`), nil otherwise. `hidden`, `room`,
     /// `preview`: full screen's, as `landscape`'s.
     private func portrait(metrics: PortraitMetrics, largerKeyboard: CGFloat? = nil,
-                          showsReading: Bool = false, hidden: Bool = false,
+                          showsReading: Bool = false, showsPictureZoom: Bool = false, hidden: Bool = false,
                           room: CGRect = .zero, preview: Bool = false) -> some View {
         PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
                              keyboardShown: $keyboardShown,
@@ -1913,6 +1922,7 @@ struct StreamScreen: View {
                              largerKeyboard: largerKeyboard,
                              zoom: zoom,
                              showsReading: showsReading,
+                             showsPictureZoom: showsPictureZoom,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
                              fullScreen: fullScreenRow,

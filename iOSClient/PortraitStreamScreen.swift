@@ -187,6 +187,7 @@ struct PortraitStreamScreen: View {
     /// own view, so a pinch redraws nothing else.
     let zoom: StreamZoomModel
     var showsReading = false
+    var showsPictureZoom = false
     /// Full screen (docs/full-screen-plan.md; StreamScreen's `chrome`): nothing but the picture, at `room` (in
     /// this screen's space, which then covers the whole screen), with no margin, corner or rim. The picture's
     /// pane is the same view hidden or not, so it keeps its input view and its frame animates.
@@ -571,14 +572,27 @@ struct PortraitStreamScreen: View {
         }
     }
 
-    /// Row 1: the landscape bar's five, in its order, widened to share the row with the key row's
-    /// whitespace between them (Noah). Aa's ruler unfolds over the row; the other four fade and take
-    /// no touch until it folds. `menus`: Larger Picture's row 1 while the Mac sent menus, the Menus
-    /// button after Apps, six to the row (`buttonsBesideMenus`), where the landscape bar has it.
+    private var coverActionCount: Int { (showsPictureZoom ? 1 : 0) + (showsReading ? 1 : 0) }
+
+    @ViewBuilder
+    private func coverActions(width: CGFloat) -> some View {
+        if showsPictureZoom {
+            CoverPictureZoomButton(zoom: zoom, client: client, width: width,
+                                   height: PhonePortraitLayout.buttonHeight,
+                                   enabled: !drawerOpen && !settingsOpen && !scaleOpen)
+        }
+        if showsReading {
+            StreamReadingButton(client: client, zoom: zoom, barWidth: width)
+        }
+    }
+
+    /// The portrait bar, with room for the cover's local actions when touch targets fit. The
+    /// Mac's Aa ruler opens over this row. Larger Picture puts Menus here instead of by the strip.
     private func phoneRow1(_ layout: PhonePortraitLayout, menus: Bool) -> some View {
-        let readingWidth = showsReading ? layout.readingRowButtonWidth : nil
-        let width = readingWidth ?? (menus ? layout.buttonsBesideMenus : layout.buttons)[PhonePortraitLayout.Button.apps.rawValue].width
-        return HStack(spacing: PhonePortraitLayout.gap) {
+        let coverWidth = coverActionCount > 0 ? layout.coverRowButtonWidth(actions: coverActionCount) : nil
+        let width = coverWidth ?? (menus ? layout.buttonsBesideMenus : layout.buttons)[PhonePortraitLayout.Button.apps.rawValue].width
+        let gap = coverWidth == nil ? PhonePortraitLayout.gap : PhonePortraitLayout.coverRowGap(actions: coverActionCount)
+        return HStack(spacing: gap) {
             appsButton(width: width)
                 .opacity(scaleOpen ? 0 : 1)
                 .allowsHitTesting(!scaleOpen)
@@ -593,8 +607,8 @@ struct PortraitStreamScreen: View {
                     .transition(.opacity)
             }
 
-            if let readingWidth {
-                StreamReadingButton(client: client, zoom: zoom, barWidth: readingWidth)
+            if let coverWidth {
+                coverActions(width: coverWidth)
                     .opacity(scaleOpen ? 0 : 1)
                     .allowsHitTesting(!scaleOpen)
                     .accessibilityHidden(scaleOpen)
@@ -603,7 +617,7 @@ struct PortraitStreamScreen: View {
             TextScaleControl(scale: $textScale, open: $scaleOpen,
                              width: width, height: layout.row1.height,
                              radius: metrics.buttonRadius,
-                             pointsPerStep: readingWidth != nil ? layout.readingRowRulerStep :
+                             pointsPerStep: coverWidth != nil ? layout.coverRowRulerStep(actions: coverActionCount) :
                                  (menus ? layout.rulerStepBesideMenus : layout.rulerStep),
                              iconBox: PortraitMetrics.phoneIconBox, iconSpacing: metrics.buttonSpacing,
                              offered: client.textScaleOffersOff, available: client.textScaleSelectable,
@@ -640,14 +654,16 @@ struct PortraitStreamScreen: View {
     private func phoneRow2(_ layout: PhonePortraitLayout) -> some View {
         let menus = client.menus.hasMenus
         let strip = menus ? layout.stripBesideMenus : layout.strip
-        let reading = showsReading && layout.readingRowButtonWidth == nil
-        let readingButton = layout.readingButtonInStrip(showingMenus: menus)
-        let stripWidth = reading ? max(0, readingButton.minX - PhonePortraitLayout.gap - strip.minX) : strip.width
+        let coverInStrip = coverActionCount > 0 && layout.coverRowButtonWidth(actions: coverActionCount) == nil
+        let coverButtons = coverInStrip ? layout.coverActionsInStrip(count: coverActionCount, showingMenus: menus) : nil
+        let stripWidth = coverButtons.map { max(0, $0.minX - PhonePortraitLayout.gap - strip.minX) } ?? strip.width
         return ZStack(alignment: .topLeading) {
             windowStrip.frame(width: stripWidth, height: strip.height)
-            if reading {
-                StreamReadingButton(client: client, zoom: zoom, barWidth: readingButton.width)
-                    .offset(x: readingButton.minX - layout.strip.minX, y: readingButton.minY - layout.strip.minY)
+            if let coverButtons {
+                HStack(spacing: PhonePortraitLayout.gap) {
+                    coverActions(width: layout.menus.width)
+                }
+                .offset(x: coverButtons.minX - layout.strip.minX, y: coverButtons.minY - layout.strip.minY)
             }
             if menus {
                 MacMenuButton(client: client, width: layout.menus.width, height: layout.menus.height,

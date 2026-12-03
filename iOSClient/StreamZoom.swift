@@ -195,6 +195,56 @@ struct StreamZoom: Equatable, Sendable {
 }
 
 extension StreamZoom {
+    /// A cover zoom chosen without pointing at the Mac. Keep the source point under the middle
+    /// of the pane across levels and layouts, even if a shallower level has to stop at an edge.
+    struct PicturePreset: Equatable {
+        static let levels: [CGFloat] = [1, 1.5, 2, 2.6, 3.5, 5]
+
+        let scale: CGFloat
+        let anchor: CGPoint
+
+        init?(scale: CGFloat, current: StreamZoom, video: CGSize) {
+            let pane = current.pane
+            let picture = StreamZoom.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: video)
+            guard Self.levels.contains(scale), !picture.isEmpty else { return nil }
+            let center = current.unzoomedPoint(CGPoint(x: pane.width / 2, y: pane.height / 2), in: pane)
+            self.init(scale: scale, anchor: CGPoint(
+                x: min(1, max(0, (center.x - picture.minX) / picture.width)),
+                y: min(1, max(0, (center.y - picture.minY) / picture.height))
+            ))
+        }
+
+        private init(scale: CGFloat, anchor: CGPoint) {
+            self.scale = scale
+            self.anchor = anchor
+        }
+
+        func choosing(_ scale: CGFloat) -> Self? {
+            guard Self.levels.contains(scale) else { return nil }
+            return Self(scale: scale, anchor: anchor)
+        }
+
+        func zoom(in pane: CGSize, video: CGSize) -> StreamZoom {
+            var result = StreamZoom()
+            result.resized(to: pane)
+            let picture = StreamZoom.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: video)
+            guard scale > StreamZoom.minScale, !picture.isEmpty else { return result }
+
+            let focus = CGPoint(x: picture.minX + picture.width * anchor.x,
+                                y: picture.minY + picture.height * anchor.y)
+            result.pinch(factor: scale, from: focus, to: CGPoint(x: pane.width / 2, y: pane.height / 2), in: pane)
+            // The pinch bounds use the pane. Presets stop at the actual video edges, whose
+            // aspect ratio can differ when the shared keyboard changes the picture's pane.
+            let maxX = max(0, (picture.width * scale - pane.width) / 2)
+            let maxY = max(0, (picture.height * scale - pane.height) / 2)
+            result.offset = CGSize(width: min(maxX, max(-maxX, result.offset.width)),
+                                   height: min(maxY, max(-maxY, result.offset.height)))
+            return result
+        }
+    }
+}
+
+extension StreamZoom {
     /// Who a stroke on the picture belongs to. One finger is always the Mac's (a tap, a hold, a drag's
     /// scroll), as before the zoom. Two fingers at 1× are the Mac's scroll, as before, unless they pinch
     /// first: their spacing changes more than their midpoint moves (`pinchTravel`, before the finger

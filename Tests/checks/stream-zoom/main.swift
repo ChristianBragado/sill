@@ -238,6 +238,53 @@ do {
     check("Overview gives back the 1× picture and clears its offset", read.scale == 1 && read.offset == .zero)
 }
 
+// MARK: - Cover picture zoom
+
+do {
+    let pane = CGSize(width: 366, height: 228)
+    let deck = CGSize(width: 366, height: 420)
+    let video = CGSize(width: 1512, height: 982)
+    let center = CGPoint(x: pane.width / 2, y: pane.height / 2)
+    var overview = Z()
+    overview.resized(to: pane)
+    let initial = Z.PicturePreset(scale: 2.6, current: overview, video: video)!
+    check("Cover magnification starts at the center without a tap and offers the expected stops",
+          initial.anchor == CGPoint(x: 0.5, y: 0.5)
+            && Z.PicturePreset.levels == [1, 1.5, 2, 2.6, 3.5, 5]
+            && initial.zoom(in: pane, video: video).offset == .zero)
+
+    let picture = Z.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: video)
+    let target = CGPoint(x: picture.minX + 0.66 * picture.width, y: picture.minY + 0.55 * picture.height)
+    var panned = Z()
+    panned.pinch(factor: 3.5, from: target, to: center, in: pane)
+    let preset = Z.PicturePreset(scale: 2, current: panned, video: video)!
+    let resized = preset.choosing(3.5)!.zoom(in: deck, video: video)
+    let deckPicture = Z.videoRect(in: CGRect(origin: .zero, size: deck), videoSize: video)
+    let deckTarget = CGPoint(x: deckPicture.minX + 0.66 * deckPicture.width,
+                             y: deckPicture.minY + 0.55 * deckPicture.height)
+    let deckCenter = CGPoint(x: deck.width / 2, y: deck.height / 2)
+    check("Changing levels keeps the visible text centered through the keyboard's pane resize",
+          near(preset.zoom(in: pane, video: video).unzoomedPoint(center, in: pane), target)
+            && near(resized.unzoomedPoint(deckCenter, in: deck), deckTarget)
+            && near(resized.zoomedPoint(deckTarget, in: deck), deckCenter))
+
+    let edge = CGPoint(x: picture.maxX, y: picture.maxY)
+    var edgeZoom = Z()
+    edgeZoom.pinch(factor: 5, from: edge, to: center, in: pane)
+    let edgePreset = Z.PicturePreset(scale: 1.5, current: edgeZoom, video: video)!
+    let shallow = edgePreset.zoom(in: deck, video: video)
+    check("A shallower level keeps unavoidable letterboxing centered and stops at video edges",
+          near(shallow.offset.height, 0)
+            && near(abs(shallow.offset.width), (deckPicture.width * 1.5 - deck.width) / 2))
+    check("Returning to a deeper level recovers the same anchor after edge clamping",
+          edgePreset.choosing(5)?.anchor == edgePreset.anchor)
+    check("Reset restores the complete picture, and unsupported levels or missing frames do nothing",
+          preset.choosing(1)!.zoom(in: deck, video: video).scale == 1
+            && preset.choosing(1)!.zoom(in: deck, video: video).offset == .zero
+            && preset.choosing(.nan) == nil
+            && Z.PicturePreset(scale: 2, current: overview, video: .zero) == nil)
+}
+
 // MARK: - The zoom: the anchor
 
 do {

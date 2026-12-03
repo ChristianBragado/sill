@@ -350,21 +350,25 @@ struct PhonePortraitLayout: Equatable {
         return keyboard(for: upright, largerPicture: true, foldable: false) != nil
     }
 
-    /// Read sits beside Apps when all six buttons meet the minimum touch target. On the
-    /// narrowest phones it uses the thumbnails' band, next to Mac Menus.
-    var readingRowButtonWidth: CGFloat? {
-        let sixButtons = Self.split(row1, count: Button.allCases.count + 1, gap: Self.gap)
-        guard sixButtons[0].width >= Self.minButtonWidth else { return nil }
-        return sixButtons[0].width
+    /// Keep the local picture controls beside Apps when every button meets the minimum touch
+    /// target. On a narrow cover they stay together in the thumbnails' band.
+    func coverRowButtonWidth(actions: Int) -> CGFloat? {
+        let buttons = Self.split(row1, count: Button.allCases.count + actions, gap: Self.coverRowGap(actions: actions))
+        guard buttons[0].width >= Self.minButtonWidth else { return nil }
+        return buttons[0].width
     }
 
-    var readingRowRulerStep: CGFloat {
-        let sixButtons = Self.split(row1, count: Button.allCases.count + 1, gap: Self.gap)
-        return Self.ruler(on: sixButtons[2], in: row1).1
+    func coverRowRulerStep(actions: Int) -> CGFloat {
+        let buttons = Self.split(row1, count: Button.allCases.count + actions, gap: Self.coverRowGap(actions: actions))
+        return Self.ruler(on: buttons[1 + actions], in: row1).1
     }
 
-    func readingButtonInStrip(showingMenus: Bool) -> CGRect {
-        menus.offsetBy(dx: showingMenus ? -menus.width - Self.gap : 0, dy: 0)
+    static func coverRowGap(actions: Int) -> CGFloat { actions == 2 ? 6 : gap }
+
+    func coverActionsInStrip(count: Int, showingMenus: Bool) -> CGRect {
+        let width = CGFloat(count) * menus.width + CGFloat(count - 1) * Self.gap
+        let right = showingMenus ? menus.minX - Self.gap : menus.maxX
+        return CGRect(x: right - width, y: menus.minY, width: width, height: menus.height)
     }
 
     /// The ruler centred on `aa`, over `row`: as wide as the room between Aa's centre and the row's
