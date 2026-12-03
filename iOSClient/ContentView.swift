@@ -1203,7 +1203,7 @@ enum SettingsScript {
 /// nothing when the device cannot tell), or, at home, in what a tap does first: "Not paired" (the
 /// Mac shows a code), "Wired" for an unpaired Mac on the USB cable (it pairs by itself), "Update
 /// Sill" (its Sill is too old for this build) (docs/home-pairing-plan.md §7.3); when none turns up
-/// on the network, why, with Search Nearby; and Add a Mac… last, which unfolds the pairing card in
+/// on the network, why, with Search Nearby; and Add a Mac…, which unfolds the pairing card in
 /// the column's place (docs/remote-access-plan.md §7.8, §7.10). When a tap's ask makes the Mac show
 /// its code, the home card unfolds there instead, for that row (§7.5, §7.8). A saved Mac's row has a
 /// menu: Connect or Connect Remotely, and Forget. Along the bottom, a footer says Sill needs its
@@ -1233,6 +1233,18 @@ struct ConnectScreen: View {
     /// The saved Mac whose New Group… alert is up, and the name typed there.
     @State private var newGroupFor: String?
     @State private var newGroupName = ""
+    @State private var showingPractice = false
+    @AppStorage("Sill.practiceOutcomes") private var practiceData = Data()
+
+    private var practiceOutcomes: [String: String] {
+        (try? JSONDecoder().decode([String: String].self, from: practiceData)) ?? [:]
+    }
+
+    private func recordPractice(_ lesson: PracticeLesson, _ outcome: PracticeOutcome) {
+        var outcomes = practiceOutcomes
+        outcomes[lesson.rawValue] = outcome.rawValue
+        if let data = try? JSONEncoder().encode(outcomes) { practiceData = data }
+    }
 
     private var style: ConnectionList.Style {
         #if DEBUG
@@ -1334,6 +1346,12 @@ struct ConnectScreen: View {
             .duoLog(posture, size: geo.size, screen: "connect screen")
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .fullScreenCover(isPresented: $showingPractice) {
+            OfflinePractice(onProgress: recordPractice,
+                            onClose: { showingPractice = false },
+                            onFinish: { _ in showingPractice = false })
+                .preferredColorScheme(.dark)
+        }
         .alert("New Group", isPresented: Binding(get: { newGroupFor != nil }, set: { if !$0 { newGroupFor = nil } })) {
             TextField("Name", text: $newGroupName)
             // A blank name, or Other (where the Macs with no group already are), names no group: Add
@@ -1582,7 +1600,7 @@ struct ConnectScreen: View {
             }
         }
 
-        // Always the last line, from the first frame, so nothing moves when it is needed.
+        // Pairing stays available from the first frame.
         Button(action: unfold) {
             Text("Add a Mac…")
                 .font(.system(size: 15, weight: .semibold))
@@ -1593,6 +1611,25 @@ struct ConnectScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint("Pairs this \(device) with a Mac so you can reach it away from home.")
+
+        Button {
+            client.cancelHomeAsk()
+            if client.reconnect != nil || client.remoteDial != nil || client.connection != nil {
+                client.disconnect()
+            }
+            showingPractice = true
+        } label: {
+            Label(practiceOutcomes.isEmpty ? "Practice offline" : "Practice again",
+                  systemImage: "rectangle.and.hand.point.up.left")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Palette.text)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 10)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("practice.open")
+        .accessibilityHint("Learn to read, edit, and drag before connecting to a Mac.")
     }
 
     /// A saved Mac's row or tile: Connect (a Remote row) or Connect Remotely (its network row, to
