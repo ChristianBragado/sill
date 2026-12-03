@@ -316,7 +316,8 @@ final class SharedKeyboardSurface: UIView {
         let compactHintHeight = min(22, bounds.height * 0.085)
         let hintWidth = max(0, bounds.width - 12)
         let requestedHintHeight = hint.sizeThatFits(CGSize(width: hintWidth, height: .greatestFiniteMagnitude)).height + 4
-        let hintRoom = max(compactHintHeight, bounds.height - 36 * CGFloat(rows.count))
+        let minimumRowHeight: CGFloat = practice == nil ? 36 : 44
+        let hintRoom = max(compactHintHeight, bounds.height - minimumRowHeight * CGFloat(rows.count))
         let hintHeight = largeType ? min(requestedHintHeight, hintRoom) : compactHintHeight
         // The right page of a half-open book can be taller than a keyboard.
         // Use that spare area for pointing instead of stretching the caps vertically.

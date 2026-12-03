@@ -63,7 +63,7 @@ struct OfflinePractice: View {
                         .accessibilityIdentifier("practice-continue")
                 } else if lesson != .read && !twoColumns {
                     keyboard(for: lesson)
-                        .frame(height: typeSize.isAccessibilitySize ? 350 : 250)
+                        .frame(height: typeSize.isAccessibilitySize ? 400 : 250)
                 }
             } else {
                 recap
