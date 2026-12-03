@@ -160,6 +160,11 @@ do {
     let standard = CGSize(width: 960, height: 598)
     let intent = CGPoint(x: 0.25, y: 0.37)
     let focus = Z.Reading(intent: intent, pointer: CGPoint(x: 0.8, y: 0.8))
+    let windowFocus = Z.Reading(intent: intent, pointer: nil, windowFocus: true)
+    let singleWindow = windowFocus.zoom(in: pane, video: retina, logicalSize: logical)
+    check("Window Focus doubles the word target despite a stale desktop Fit", singleWindow.scale == 2)
+    check("Window Focus uses the deliberate tap as its anchor", windowFocus.anchor == intent)
+    check("Window Focus works without a display measurement", windowFocus.zoom(in: pane, video: retina, logicalSize: nil) == singleWindow)
     var read = focus.zoom(in: pane, video: retina, logicalSize: logical)
     let atRest = Z.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: retina)
     check("Read uses confirmed Mac points at Retina and Standard encodes",

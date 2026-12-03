@@ -1518,7 +1518,7 @@ struct StreamScreen: View {
 
     /// The picture, as the tour counts it: the Mac's first window list, a frame size and a source
     /// that streams. A Mac that refuses this device, or cannot capture, never gets here.
-    private var showsReading: Bool { client.active == .desktop && pictureReady }
+    private var showsReading: Bool { pictureReady && (client.active == .desktop || client.focusedCatalogWindowID != nil) }
 
     private func isReadingCover(_ layout: DuoLayout, posture: DuoPosture) -> Bool {
         layout == .outerPortrait && posture.hinge == .closed && DuoLayout.phoneArrangement
@@ -2315,8 +2315,9 @@ struct StreamReadingButton: View {
 
     private var readingControl: some View {
         let overview = zoom.zoom.isZoomed
-        let label = overview ? "Overview" : "Read"
-        let symbol = overview ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        let windowFocus = client.focusedCatalogWindowID != nil
+        let label = overview ? "Overview" : (windowFocus ? "Focus" : "Read")
+        let symbol = overview ? "arrow.down.right.and.arrow.up.left" : (windowFocus ? "text.magnifyingglass" : "arrow.up.left.and.arrow.down.right")
         return Group {
             if let barWidth {
                 BarButton(open: overview, width: barWidth, height: PhonePortraitLayout.buttonHeight,
@@ -2348,12 +2349,13 @@ struct StreamReadingButton: View {
             }
         }
         .accessibilityIdentifier("stream-reading-toggle")
-        .accessibilityHint(overview ? "Show the whole Mac desktop." : "Magnify the desktop near the pointer.")
+        .accessibilityHint(overview ? "Show the whole picture." : (windowFocus ? "Double the window near your last tap." : "Magnify the desktop near the pointer."))
     }
 
     private func toggle() {
         zoom.toggleReading(video: client.videoSize, logicalSize: client.confirmedReadingSize,
-                           intent: client.readingIntent, pointer: client.readingPointer)
+                           intent: client.readingIntent, pointer: client.readingPointer,
+                           windowFocus: client.focusedCatalogWindowID != nil)
     }
 }
 

@@ -582,11 +582,11 @@ final class StreamZoomModel: ObservableObject {
         if startedWithRead { reset() }
     }
 
-    func toggleReading(video: CGSize, logicalSize: CGSize?, intent: CGPoint?, pointer: CGPoint?) {
+    func toggleReading(video: CGSize, logicalSize: CGSize?, intent: CGPoint?, pointer: CGPoint?, windowFocus: Bool = false) {
         if zoom.isZoomed {
             reset()
         } else {
-            let focus = StreamZoom.Reading(intent: intent, pointer: pointer)
+            let focus = StreamZoom.Reading(intent: intent, pointer: pointer, windowFocus: windowFocus)
             let next = focus.zoom(in: zoom.pane, video: video, logicalSize: logicalSize)
             guard next.isZoomed else { return }
             reading = focus

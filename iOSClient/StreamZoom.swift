@@ -55,8 +55,10 @@ struct StreamZoom: Equatable, Sendable {
     struct Reading: Equatable {
         static let olderHostScale: CGFloat = 2.62
         let anchor: CGPoint
+        let windowFocus: Bool
 
-        init(intent: CGPoint?, pointer: CGPoint?) {
+        init(intent: CGPoint?, pointer: CGPoint?, windowFocus: Bool = false) {
+            self.windowFocus = windowFocus
             func valid(_ point: CGPoint?) -> CGPoint? {
                 guard let point, (0...1).contains(point.x), (0...1).contains(point.y) else { return nil }
                 return point
@@ -73,8 +75,10 @@ struct StreamZoom: Equatable, Sendable {
             let picture = StreamZoom.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: video)
             guard !picture.isEmpty else { return result }
 
-            var target = Self.olderHostScale
-            if let logicalSize, logicalSize.width > 0, logicalSize.height > 0 {
+            // A window already fits the pane. Double the selection target at the last tap,
+            // regardless of a display-size confirmation left over from the desktop.
+            var target = windowFocus ? 2 : Self.olderHostScale
+            if !windowFocus, let logicalSize, logicalSize.width > 0, logicalSize.height > 0 {
                 let encodedScale = min(video.width / logicalSize.width, video.height / logicalSize.height)
                 // An HEVC dimension may be rounded to an even pixel. A larger disagreement means
                 // the confirmation and the decoded picture may still be from different captures.
