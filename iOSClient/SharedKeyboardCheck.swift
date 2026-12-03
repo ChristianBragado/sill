@@ -101,7 +101,11 @@ final class SharedKeyboardCheck {
             await drainInput()
             collect(true)
             for name in ["d", "u", "o", "Space", "o", "k"] { try tap(name) }
-            await check("Type a known phrase") { $0 == "duo ok".map { .text(String($0)) } }
+            await check("Type a known phrase") { events in
+                events == [.text("d"), .text("u"), .text("o"),
+                           .key(hidUsage: 0x2c, down: true, modifiers: 0),
+                           .key(hidUsage: 0x2c, down: false, modifiers: 0), .text("o"), .text("k")]
+            }
 
             for n in 0..<20 {
                 let contact = try down(n.isMultiple(of: 2) ? "q" : "p")

@@ -128,7 +128,8 @@ enum SharedKeyTyping {
     static func events(_ key: String, held: KeyModifiers, usage: (Character) -> UInt16?) -> [InputEvent] {
         // Committed text releases the modifier keys this device holds on the Mac.
         // Shift therefore needs physical keys too, so a later Shift-click is still modified.
-        if held.isEmpty, key != "\u{8}", key != "\n" { return [.text(key)] }
+        // Space is also a command in Mac apps, such as Quick Look in Finder.
+        if held.isEmpty, key != " ", key != "\u{8}", key != "\n" { return [.text(key)] }
         guard let character = key.first else { return [] }
         let base = shiftedPunctuation.first { $0.value == character }?.key ?? character
         guard let hid = usage(base) else { return [] }

@@ -1787,12 +1787,15 @@ do {
 
 // Shared input uses the same HID lookup as a shortcut from the software keyboard.
 do {
-    let usages: [Character: UInt16] = ["a": 4, "/": 0x38, "\u{8}": 0x2a, "\n": 0x28]
+    let usages: [Character: UInt16] = ["a": 4, "/": 0x38, " ": 0x2c, "\u{8}": 0x2a, "\n": 0x28]
     func emitted(_ text: String, _ modifiers: KeyModifiers = []) -> [InputEvent] {
         SharedKeyTyping.events(text, held: modifiers) { usages[$0] }
     }
-    check(emitted("a") == [.text("a")] && emitted("?") == [.text("?")] && emitted(" ") == [.text(" ")],
-          "the shared keyboard commits ordinary letters, punctuation and spaces as text")
+    check(emitted(" ") == [.key(hidUsage: 0x2c, down: true, modifiers: 0),
+                           .key(hidUsage: 0x2c, down: false, modifiers: 0)],
+          "Space types a space in text and operates Quick Look in Finder")
+    check(emitted("a") == [.text("a")] && emitted("?") == [.text("?")],
+          "the shared keyboard commits ordinary letters and punctuation as text")
     check(emitted("\u{8}") == bare(0x2a, 0) && emitted("\n") == bare(0x28, 0), "Delete and Return are Mac keys")
     check(emitted("a", .command) == bare(4, KeyModifiers.command.rawValue), "shared Command-A uses held command")
     check(emitted("a", .shift) == bare(4, KeyModifiers.shift.rawValue), "typing with Shift leaves it held for a click")
