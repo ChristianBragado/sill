@@ -54,8 +54,7 @@ final class SharedKeyboardSurface: UIView {
     private let extraPad = UIView()
     private var previousSize = CGSize.zero
     private static let page = "symbols"
-    private static let shiftedPunctuation = Dictionary(uniqueKeysWithValues: zip(
-        Array("1234567890-=[]\\;',./`"), Array("!@#$%^&*()_+{}|:\"<>?~")))
+
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -177,7 +176,7 @@ final class SharedKeyboardSurface: UIView {
             switch cap.target {
             case .key(let key) where key.count == 1 && key != " " && key != "\n" && key != "\u{8}":
                 special = false
-                title = shifted(key, shift)
+                title = SharedKeyTyping.legend(key, shift: shift)
                 button.accessibilityLabel = title
             case .modifier(let usage):
                 selected = KeyModifiers.flag(forKey: usage).map { held.contains($0) } ?? false
@@ -191,12 +190,6 @@ final class SharedKeyboardSurface: UIView {
             button.tintColor = ink
             button.backgroundColor = selected ? UIColor(Palette.accent) : UIColor(special ? Palette.control : Palette.thumbTitleBar)
         }
-    }
-
-    private func shifted(_ key: String, _ shift: Bool) -> String {
-        guard shift else { return key }
-        if let c = key.first, let shifted = Self.shiftedPunctuation[c] { return String(shifted) }
-        return key.uppercased()
     }
 
     override func layoutSubviews() {
@@ -315,19 +308,7 @@ final class SharedKeyboardSurface: UIView {
 
     private func keyReleased(_ key: String) {
         if key == Self.page { numbers.toggle(); buildKeys(); return }
-        // Committed text releases host-held modifiers. While Shift is down, send
-        // the physical key so a subsequent Shift-click remains a modified click.
-        if held.isEmpty, key != "\u{8}", key != "\n" {
-            send(.text(key))
-        } else if let character = key.first {
-            // A shifted symbol has the physical usage of its unshifted US key.
-            let unshifted = Self.shiftedPunctuation.first { $0.value == character }?.key ?? character
-            if let usage = HIDKey.usage(for: unshifted) {
-                let flags = held.union(unshifted == character ? [] : .shift).rawValue
-                send(.key(hidUsage: usage, down: true, modifiers: flags))
-                send(.key(hidUsage: usage, down: false, modifiers: flags))
-            }
-        }
+        for event in SharedKeyTyping.events(key, held: held, usage: HIDKey.usage(for:)) { send(event) }
     }
 
     private func modifier(_ usage: UInt16, down: Bool) {

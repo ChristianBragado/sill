@@ -114,6 +114,30 @@ enum KeyChord {
     }
 }
 
+/// A shared key commits text or a physical US key with the modifiers already held.
+enum SharedKeyTyping {
+    private static let shiftedPunctuation = Dictionary(uniqueKeysWithValues: zip(
+        Array("1234567890-=[]\\;',./`"), Array("!@#$%^&*()_+{}|:\"<>?~")))
+
+    static func legend(_ key: String, shift: Bool) -> String {
+        guard shift else { return key }
+        if let c = key.first, let shifted = shiftedPunctuation[c] { return String(shifted) }
+        return key.uppercased()
+    }
+
+    static func events(_ key: String, held: KeyModifiers, usage: (Character) -> UInt16?) -> [InputEvent] {
+        // Committed text releases the modifier keys this device holds on the Mac.
+        // Shift therefore needs physical keys too, so a later Shift-click is still modified.
+        if held.isEmpty, key != "\u{8}", key != "\n" { return [.text(key)] }
+        guard let character = key.first else { return [] }
+        let base = shiftedPunctuation.first { $0.value == character }?.key ?? character
+        guard let hid = usage(base) else { return [] }
+        let flags = held.union(base == character ? [] : .shift).rawValue
+        return [.key(hidUsage: hid, down: true, modifiers: flags),
+                .key(hidUsage: hid, down: false, modifiers: flags)]
+    }
+}
+
 /// The portrait key row's esc, tab and arrows, held (#162): a cap's key goes down when a finger lands on
 /// it and comes up when the finger lifts, slides off or is cancelled, so the Mac repeats it while it is
 /// held, after its own Delay Until Repeat and at its Key Repeat Rate, as it repeats a key of its own

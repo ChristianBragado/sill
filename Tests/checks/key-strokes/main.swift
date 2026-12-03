@@ -1785,6 +1785,23 @@ do {
     check(fixed.table == 0 && fixed.log.last == .pointer(0), "this device's Spotlight key leaves nothing on an older Mac: \(fixed.log)")
 }
 
+// Shared input uses the same HID lookup as a shortcut from the software keyboard.
+do {
+    let usages: [Character: UInt16] = ["a": 4, "/": 0x38, "\u{8}": 0x2a, "\n": 0x28]
+    func emitted(_ text: String, _ modifiers: KeyModifiers = []) -> [InputEvent] {
+        SharedKeyTyping.events(text, held: modifiers) { usages[$0] }
+    }
+    check(emitted("a") == [.text("a")] && emitted("?") == [.text("?")] && emitted(" ") == [.text(" ")],
+          "the shared keyboard commits ordinary letters, punctuation and spaces as text")
+    check(emitted("\u{8}") == bare(0x2a, 0) && emitted("\n") == bare(0x28, 0), "Delete and Return are Mac keys")
+    check(emitted("a", .command) == bare(4, KeyModifiers.command.rawValue), "shared Command-A uses held command")
+    check(emitted("a", .shift) == bare(4, KeyModifiers.shift.rawValue), "typing with Shift leaves it held for a click")
+    check(emitted("?", .command) == bare(0x38, KeyModifiers([.command, .shift]).rawValue),
+          "a shortcut on the question-mark cap also carries Shift")
+    check(SharedKeyTyping.legend("1", shift: true) == "!" && SharedKeyTyping.legend("a", shift: true) == "A",
+          "keys show the character selected by Shift")
+}
+
 // MARK: The key row's caps held (HeldCap, #162)
 //
 // Escape, tab and the arrows of the key row go down when a finger lands on them and up when it leaves

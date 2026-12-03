@@ -1,0 +1,4 @@
+laptop -SillLayout 669x951 -SillHinge half -SillActive desktop -SillSharedKeyboard 1 -SillPointer mac@0.40,0.30 --pose=laptop
+cover -SillLayout 466x678 -SillHinge closed -SillActive desktop -SillSharedKeyboard 1 -SillPointer mac@0.40,0.30 --pose=closed-upright
+book -SillLayout 951x669 -SillHinge half -SillActive desktop -SillSharedKeyboard 1 -SillPointer mac@0.40,0.30 --pose=book
+flat -SillLayout 951x669 -SillHinge flat -SillActive desktop -SillSharedKeyboard 1 -SillPointer mac@0.40,0.30 --pose=flat-landscape
