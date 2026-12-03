@@ -257,6 +257,8 @@ final class InputInjector {
         DroppedInput.stillGoes(event, keyDown: keys.isDown, leftDown: left.isDown, rightDown: right.isDown)
     }
 
+    func ownsPrimaryButton(_ device: KeyStrokes.Device) -> Bool { left.isDown && left.owner == device }
+
     /// Whether this input of `device`, a device the Mac no longer serves (its pairing removed, Remote
     /// Access or internet access off, Require pairing on) or one that has left, is the up of a key or a
     /// button it pressed and the Mac still has down: the only input of it that still goes

@@ -26,6 +26,7 @@ struct Trackpad: View {
     var verticalSpan: CGFloat? = nil
     /// A three- or four-finger gesture, for the Mac (`StreamClient.sendGesture`). True when it went.
     var sendGesture: (TrackpadGestures.Gesture, Int) -> Bool = { _, _ in false }
+    var sendDragButton: ((Bool, CGPoint) -> Void)?
     var acceptsInput = true
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
@@ -36,7 +37,8 @@ struct Trackpad: View {
             DotGrid().allowsHitTesting(false)
             TrackpadView(send: send, setPointer: setPointer, feed: feed, onFingers: onFingers,
                          latched: latched, onModifiersConsumed: onModifiersConsumed,
-                         verticalSpan: verticalSpan, sendGesture: sendGesture, acceptsInput: acceptsInput)
+                         verticalSpan: verticalSpan, sendGesture: sendGesture, sendDragButton: sendDragButton,
+                         acceptsInput: acceptsInput)
             VStack {
                 Spacer(minLength: 0)
                 Text("Drag to move the pointer. Tap to click, two fingers to scroll.")
@@ -86,6 +88,7 @@ struct TrackpadView: UIViewRepresentable {
     let onModifiersConsumed: () -> Void
     var verticalSpan: CGFloat? = nil
     var sendGesture: (TrackpadGestures.Gesture, Int) -> Bool = { _, _ in false }
+    var sendDragButton: ((Bool, CGPoint) -> Void)?
     var acceptsInput = true
 
     func makeUIView(context: Context) -> TrackpadSurface {
@@ -106,6 +109,7 @@ struct TrackpadView: UIViewRepresentable {
         uiView.latchedModifiers = latched
         uiView.verticalSpan = verticalSpan
         uiView.sendGesture = sendGesture
+        uiView.sendDragButton = sendDragButton
         // Called from a gesture callback, never from inside a SwiftUI update, so the binding write
         // it performs needs no hop to the next runloop turn.
         uiView.onModifiersConsumed = onModifiersConsumed
@@ -115,6 +119,7 @@ struct TrackpadView: UIViewRepresentable {
 
 final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     var send: (InputEvent) -> Void = { _ in }
+    var sendDragButton: ((Bool, CGPoint) -> Void)?
     /// Writes this device's own pointer (`StreamClient.setOwnPointer`, from the trackpad: a fraction
     /// of the frame). Called with the virtual cursor on every move, click, drag and scroll, so the
     /// sprite follows the finger at touch rate rather than a network round trip behind it. Never
@@ -511,20 +516,18 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         switch gesture.state {
         case .began:
             dragging = true
-            // Firmer than a click: the button is now held down.
-            clickHaptic.impactOccurred(intensity: 1.0)
             catchUp()
             setPointer(cursor)
             pressModifiers()
-            send(.pointer(.leftDown, x: cursor.x, y: cursor.y))
+            if let sendDragButton { sendDragButton(true, cursor) }
+            else { send(.pointer(.leftDown, x: cursor.x, y: cursor.y)) }
         case .ended, .cancelled, .failed:
             guard dragging else { return }
             dragging = false
-            // Softer: the button coming back up.
-            clickHaptic.impactOccurred(intensity: 0.5)
             catchUp()
             setPointer(cursor)
-            send(.pointer(.leftUp, x: cursor.x, y: cursor.y))
+            if let sendDragButton { sendDragButton(false, cursor) }
+            else { send(.pointer(.leftUp, x: cursor.x, y: cursor.y)) }
             releaseModifiers()
             consumeLatch()
         default:

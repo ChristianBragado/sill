@@ -637,6 +637,7 @@ package final class StreamCoordinator {
                 self.settingsArrivals[ObjectIdentifier(connection)] = nil
                 self.settingsIgnoredLineAt[ObjectIdentifier(connection)] = nil
                 let id = ObjectIdentifier(connection)
+                self.finderDragProbe.clear(owner: id)
                 self.gestureArrivals[id] = nil
                 self.keyframeRequestAt[id] = nil
                 self.viewportRefusedLineAt[id] = nil
@@ -1316,7 +1317,13 @@ package final class StreamCoordinator {
             // A synthetic host acts on nothing: it posts no event (InputInjector.dryRun), so it
             // activates and raises nothing either.
             if !synthetic { raiseIfInteracting(event) }
-            deliver(event, in: rect, from: device)
+            let finderAttempt: UUID?
+            if case .pointer(.leftDragDown, _, _) = event {
+                finderAttempt = FinderDrag.attempt(in: message.payload)
+            } else {
+                finderAttempt = nil
+            }
+            deliver(event, in: rect, from: device, finderAttempt: finderAttempt)
             desktopInputMayActivate(event)
         case .gesture:
             // A three- or four-finger gesture (docs/trackpad-gestures-plan.md §7.4), which the Mac
@@ -1554,6 +1561,7 @@ package final class StreamCoordinator {
         let now = lockReading
         guard lockGate.established else { return }
         if now.locked {
+            finderDragProbe.clear()
             releaseDesktopFit()
         } else {
             recoverDesktopFitIfNeeded()
@@ -2188,6 +2196,7 @@ package final class StreamCoordinator {
             windowKeptInPlace = nil
         }
         switching = true
+        finderDragProbe.clear()
         if reframeStage { pointer.setGeometry(nil, fps: fps) }
         captureAttempt = UUID()  // a stop reported by the replaced capture cannot end its successor
         stoppedDuringStart = false
@@ -2268,7 +2277,7 @@ package final class StreamCoordinator {
         keyboardBlockedBySibling = false
         for item in dropped {
             switch item {
-            case .input(let event, _, let device):
+            case .input(let event, _, let device, _):
                 if (gone(device) || lockedOut(device)) ? injector.releasesWhatItHolds(event, from: device) : injector.isUpOfSomethingDown(event) {
                     injector.apply(event, in: .null, from: device)
                 }
@@ -2882,21 +2891,28 @@ package final class StreamCoordinator {
     /// behind it, so a click just before the gesture lands first. A device the Mac no longer serves, or
     /// one that left while it waited (`gone`), gets only the up of what it holds down (RevokedInput)
     /// and none of its chords.
-    private enum Held { case input(InputEvent, CGRect, KeyStrokes.Device), chord(keyCode: UInt16, flags: UInt64, device: KeyStrokes.Device) }
+    private enum Held {
+        case input(InputEvent, CGRect, KeyStrokes.Device, finderAttempt: UUID?)
+        case chord(keyCode: UInt16, flags: UInt64, device: KeyStrokes.Device)
+    }
     private var heldInput: [Held] = []
     private var holdUntil: CFAbsoluteTime = 0
+    private let finderDragProbe = FinderDragProbe()
     /// Release held input in receive order, including when an activation outlives its connection.
     private var leftWhileHeld: [(device: KeyStrokes.Device, releaseButtons: Bool)] = []
     /// How long held input waits for the app to become frontmost before it is replayed anyway.
     private static let activationTimeout: TimeInterval = 0.6
 
-    private func deliver(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
+    private func deliver(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device, finderAttempt: UUID? = nil) {
         // Queue while holding, and while anything is still queued, so order is never inverted.
-        if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { heldInput.append(.input(event, rect, device)); return }
-        applyInput(event, in: rect, from: device)
+        if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil {
+            heldInput.append(.input(event, rect, device, finderAttempt: finderAttempt))
+            return
+        }
+        applyInput(event, in: rect, from: device, finderAttempt: finderAttempt)
     }
 
-    private func applyInput(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
+    private func applyInput(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device, finderAttempt: UUID?) {
         if keyboardBlockedBySibling, !lockReading.locked {
             switch event {
             case .key(_, true, _), .text:
@@ -2906,7 +2922,47 @@ package final class StreamCoordinator {
             }
         }
         logClick(event, in: rect)
+        // These inputs end the previous attempt even if it was never confirmed.
+        switch event {
+        case .pointer(.leftDown, _, _), .pointer(.leftUp, _, _), .pointer(.rightDown, _, _), .key(0x29, true, _):
+            finderDragProbe.clear()
+        case .pointer(.leftDragDown, let x, let y):
+            finderDragProbe.clear()
+            if let finderAttempt, !rect.isNull {
+                let point = InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
+                watchFinderDrag(finderAttempt, at: point, from: device)
+            }
+        case .pointer(.move, let x, let y) where !rect.isNull && injector.ownsPrimaryButton(device):
+            finderDragProbe.moved(by: device, to: InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale))
+        default: break
+        }
         injector.apply(event, in: rect, from: device)
+    }
+
+    private func watchFinderDrag(_ token: UUID, at point: CGPoint, from device: KeyStrokes.Device) {
+        guard !synthetic, !switching, !lockReading.locked, lockAllowed.actsOnWindows,
+              sessionPaired(device), let connection = connections[device], server.serves(connection),
+              let window = Self.topmostWindow(at: point),
+              NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier == "com.apple.finder",
+              Self.activePID(trustAppKit: appKitLoop) == window.pid else { return }
+        switch active {
+        case .window(let id) where id == window.id: break
+        case .desktop where desktopMenuTarget()?.desktopShortcut?.window == window.id: break
+        default: return
+        }
+        let capture = captureAttempt
+        finderDragProbe.begin(owner: device, token: token, at: point) { [weak self] in
+            guard let self else { return false }
+            return !self.switching && !self.shuttingDown && !self.lockReading.locked && self.lockAllowed.actsOnWindows
+                && self.captureAttempt == capture && self.connections[device] === connection && self.server.serves(connection)
+                && self.sessionPaired(device) && self.injector.ownsPrimaryButton(device)
+                && Self.activePID(trustAppKit: self.appKitLoop) == window.pid
+        } confirm: { [weak self] receipt in
+            Stats.shared.bump("finderDrag.confirmed")
+            let message = StreamMessage(kind: .finderDrag, timestamp: Date().timeIntervalSince1970,
+                                        isKeyframe: false, payload: Wire.encode(receipt))
+            self?.server.send(message, to: connection)
+        }
     }
 
     private func releaseHeldInput() {
@@ -2915,7 +2971,7 @@ package final class StreamCoordinator {
         heldInput = []
         for item in held {
             switch item {
-            case .input(let event, let rect, let device):
+            case .input(let event, let rect, let device, let finderAttempt):
                 // Held for the streamed window's app, which a locked Mac no longer streams (LockPolicy):
                 // whoever sent it, only the up of what it holds down still goes, where the pointer is.
                 if gone(device) || lockReading.locked {
@@ -2923,7 +2979,7 @@ package final class StreamCoordinator {
                     else { Stats.shared.bump(gone(device) ? "in.revoked" : "in.locked") }
                     continue
                 }
-                applyInput(event, in: rect, from: device)
+                applyInput(event, in: rect, from: device, finderAttempt: finderAttempt)
             case .chord(let keyCode, let flags, let device):
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
                 if !lockAllowed.gestures { Stats.shared.bump("in.locked"); continue }   // no gesture at a locked Mac

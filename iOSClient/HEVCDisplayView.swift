@@ -58,6 +58,21 @@ final class HEVCDisplayView: UIView {
     // trip behind, which is where the Mac's cursor in the video would be. All of it main thread.
 
     private let cursorLayer = HEVCDisplayView.makeCursorLayer()
+    private let dragCueLayer: CAShapeLayer = {
+        let ring = CAShapeLayer()
+        ring.bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+        ring.path = UIBezierPath(ovalIn: ring.bounds.insetBy(dx: 3, dy: 3)).cgPath
+        ring.shadowPath = ring.path
+        ring.shadowColor = UIColor.black.cgColor
+        ring.shadowOpacity = 0.75
+        ring.shadowRadius = 2
+        ring.shadowOffset = .zero
+        ring.zPosition = HEVCDisplayView.cursorZ - 1
+        ring.isHidden = true
+        return ring
+    }()
+    private var dragCuePoint: CGPoint?
+    private var dragCueConfirmed: Bool?
     /// Where the sprite's tip is, a fraction of the video frame, or nil when hidden: what
     /// `StreamClient.renderPointer` last handed over.
     private var pointer: CGPoint?
@@ -95,6 +110,7 @@ final class HEVCDisplayView: UIView {
         // before the picture, UIKit's hit test on the bar's buttons found this view at 5× (-SillHitTest).
         isUserInteractionEnabled = false
         displayLayer.videoGravity = .resizeAspect
+        layer.addSublayer(dragCueLayer)
         layer.addSublayer(cursorLayer)
         observeLayer()
     }
@@ -233,6 +249,23 @@ final class HEVCDisplayView: UIView {
         placeCursor()
     }
 
+    func setDragCue(at point: CGPoint?, confirmed: Bool) {
+        guard point != dragCuePoint || (point != nil && confirmed != dragCueConfirmed) else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dragCuePoint = point
+        if dragCueConfirmed != confirmed {
+            dragCueConfirmed = confirmed
+            let blue = UIColor(Palette.accent)
+            dragCueLayer.fillColor = confirmed ? blue.withAlphaComponent(0.38).cgColor : UIColor.black.withAlphaComponent(0.33).cgColor
+            dragCueLayer.strokeColor = confirmed ? blue.cgColor : UIColor.white.cgColor
+            dragCueLayer.lineWidth = confirmed ? 3 : 2
+            dragCueLayer.lineDashPattern = confirmed ? nil : [3, 3]
+        }
+        placeCursor()
+        CATransaction.commit()
+    }
+
     /// Puts the sprite's tip on the pointer inside the letterboxed video rect, or hides it when
     /// there is no pointer or no video yet. Never animated: an implicit 0.25 s action on a
     /// standalone layer is exactly the lag the sprite exists to remove. Main thread.
@@ -241,16 +274,21 @@ final class HEVCDisplayView: UIView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let rect = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
-        guard let p = pointer, rect.width > 0, rect.height > 0 else {
-            cursorLayer.isHidden = true
-            return
-        }
-        let x = min(max(p.x, 0), 1), y = min(max(p.y, 0), 1)
-        cursorLayer.position = CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
-        // About the anchor, which is the hotspot: the tip stays on the point.
         let unscale = 1 / max(StreamZoom.minScale, zoom.scale)
-        cursorLayer.setAffineTransform(zoom.isZoomed ? CGAffineTransform(scaleX: unscale, y: unscale) : .identity)
-        cursorLayer.isHidden = false
+        let transform = zoom.isZoomed ? CGAffineTransform(scaleX: unscale, y: unscale) : .identity
+        func place(_ sprite: CALayer, at point: CGPoint?) {
+            guard let point, rect.width > 0, rect.height > 0 else {
+                sprite.isHidden = true
+                return
+            }
+            let x = min(max(point.x, 0), 1), y = min(max(point.y, 0), 1)
+            sprite.position = CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+            // About the anchor, so the tip and the ring stay on the same point.
+            sprite.setAffineTransform(transform)
+            sprite.isHidden = false
+        }
+        place(dragCueLayer, at: dragCuePoint)
+        place(cursorLayer, at: pointer)
     }
 
     /// A macOS-style arrow, about 20 pt tall: white, 1 pt black outline, a soft shadow. Its tip is

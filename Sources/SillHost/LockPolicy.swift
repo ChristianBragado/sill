@@ -393,7 +393,7 @@ enum LockPolicy {
             case .window: return true
             case .fittedDesktop: return true
             }
-        case .thumbnail, .appIcon, .appList, .audio, .clipboard, .cursorShape, .macPointer:
+        case .thumbnail, .appIcon, .appList, .audio, .clipboard, .cursorShape, .macPointer, .finderDrag:
             return true
         default:
             return false
@@ -404,7 +404,7 @@ enum LockPolicy {
     /// cursor shape; every picture (a window's, the display's, the placeholder's) and the catalog go.
     static func viewWithholds(_ kind: StreamMessageKind) -> Bool {
         switch kind {
-        case .audio, .clipboard, .cursorShape, .macPointer: return true
+        case .audio, .clipboard, .cursorShape, .macPointer, .finderDrag: return true
         default: return false
         }
     }

@@ -272,6 +272,10 @@ final class StreamClient: ObservableObject {
     /// The mounted keyboard uses this to let go of input before a local source change and when
     /// the Mac changes sources or the session ends. Main thread.
     var onSharedKeyboardInputInvalidated: (() -> Void)?
+    private var sharedDrag = FinderDrag.Feedback()
+    private var sharedDragConnection: NWConnection?
+    private var trackpadDragConnection: NWConnection?
+    @Published private(set) var sharedFinderDragConfirmed = false
     /// An input responder belongs to one editing target on one connection.
     @Published private(set) var editingTargetGeneration = 0
     var onEditingTargetInvalidated: (() -> Void)?
@@ -280,6 +284,8 @@ final class StreamClient: ObservableObject {
     func invalidateEditingTarget() {
         cancelCompositionDraft()
         onSharedKeyboardInputInvalidated?()
+        if let point = presence.own, trackpadDragConnection != nil { sendTrackpadDragButton(false, at: point) }
+        setSharedDragHeld(false)
         onEditingTargetInvalidated?()
         editingTargetGeneration += 1
     }
@@ -4156,8 +4162,49 @@ final class StreamClient: ObservableObject {
     /// Releases, delayed moves and keyboard input belong to the connection that accepted the hold.
     /// The host releases its input when that connection closes.
     func sendSessionInput(_ event: InputEvent) {
+        sendSessionInput(event, finderDragAttempt: nil)
+    }
+
+    func startSharedDrag(_ event: InputEvent) {
+        let attempt = hostFreshDrag ? UUID() : nil
+        sharedDrag.begin(attempt: attempt)
+        sharedDragConnection = connection
+        sharedFinderDragConfirmed = false
+        renderPointer()
+        sendSessionInput(event, finderDragAttempt: attempt)
+    }
+
+    func sendTrackpadDragButton(_ down: Bool, at point: CGPoint) {
+        if down {
+            trackpadDragConnection = connection
+            let action = PointerAction.dragDown(supported: hostFreshDrag)
+            startSharedDrag(.pointer(action, x: point.x, y: point.y))
+        } else {
+            let bound = trackpadDragConnection
+            trackpadDragConnection = nil
+            setSharedDragHeld(false)
+            if let bound { sendInput(.pointer(.leftUp, x: point.x, y: point.y), byPerson: true, on: bound) }
+        }
+    }
+
+    func setSharedDragHeld(_ held: Bool) {
+        guard sharedDrag.held != held else { return }
+        if held {
+            sharedDrag.begin(attempt: nil)
+        } else {
+            sharedDrag.clear()
+            sharedDragConnection = nil
+            sharedFinderDragConfirmed = false
+        }
+        renderPointer()
+    }
+
+    private func sendSessionInput(_ event: InputEvent, finderDragAttempt: UUID?) {
         guard !leavingEditingTarget else { return }
-        if let connection { sendInput(event, byPerson: true, on: connection); return }
+        if let connection {
+            sendInput(event, byPerson: true, on: connection, finderDragAttempt: finderDragAttempt)
+            return
+        }
         #if DEBUG
         if keyboardCheck != nil { sendInput(event, byPerson: true) }
         #endif
@@ -4188,7 +4235,7 @@ final class StreamClient: ObservableObject {
 
     /// `byPerson` false: the device's own input (its pointer's move to a new frame's middle), which
     /// the device's auto-lock hold does not count as the person's use.
-    private func sendInput(_ event: InputEvent, byPerson: Bool, on expected: NWConnection? = nil) {
+    private func sendInput(_ event: InputEvent, byPerson: Bool, on expected: NWConnection? = nil, finderDragAttempt: UUID? = nil) {
         // Every input passes here, a hover and a flick's coast included: the tour's rule counts it
         // as something happening (StreamScreen.considerTour).
         lastInputAt = ProcessInfo.processInfo.systemUptime
@@ -4217,7 +4264,8 @@ final class StreamClient: ObservableObject {
             self.pointerNoteSent(event)
             guard case .pointer(.move, _, _) = event else {
                 self.flushPendingMove()
-                self.send(.input, payload: Wire.encode(event), on: expected)
+                let payload = finderDragAttempt.map { FinderDrag.input(event, attempt: $0) } ?? Wire.encode(event)
+                self.send(.input, payload: payload, on: expected)
                 return
             }
             let now = CACurrentMediaTime()
@@ -4323,7 +4371,10 @@ final class StreamClient: ObservableObject {
     func renderPointer() {
         presence.follow(pointerFeed.current)
         let now = ProcessInfo.processInfo.systemUptime
-        onPointerChange?(presence.sprite(now: now))
+        let dragPoint = sharedDrag.held && presence.streaming && presence.control == .here && presence.origin == .trackpad
+            ? presence.own : nil
+        displayView.setDragCue(at: dragPoint, confirmed: sharedDrag.confirmed)
+        onPointerChange?(dragPoint ?? presence.sprite(now: now))
         // Q1's flip: one re-render when the trackpad's pointer is due to go. Never while the linger
         // is off (its end is then nil), and never again once that time has passed.
         lingerRender?.cancel()
@@ -4421,6 +4472,8 @@ final class StreamClient: ObservableObject {
 
     /// The session is over (tearDown): the feed, this device's own pointer and the pad's fingers.
     private func resetPointer() {
+        trackpadDragConnection = nil
+        setSharedDragHeld(false)
         resetPointerFeed()
         presence.fingers(0, now: ProcessInfo.processInfo.systemUptime)
         setOwnPointer(nil, from: .none)
@@ -4770,6 +4823,19 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async { self.cursorShape = CursorShape(image: image, hotspot: hotspot, size: size) }
         case .macPointer:
             receivePointer(data)
+        case .finderDrag:
+            guard let receipt = Wire.decode(FinderDragReceipt.self, from: data) else { return }
+            let from = connection
+            DispatchQueue.main.async {
+                guard let from, self.connection === from, self.sharedDragConnection === from, self.connected, !self.lockView,
+                      self.sharedDrag.confirm(receipt) else { return }
+                self.sharedFinderDragConfirmed = true
+                self.renderPointer()
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                if UIAccessibility.isVoiceOverRunning {
+                    UIAccessibility.post(notification: .announcement, argument: "Finder item grabbed")
+                }
+            }
         case .audio:
             // The Mac's sound: a format, or packets (StreamClient+Audio, AudioOutput).
             receiveAudio(header, data)

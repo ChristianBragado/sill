@@ -210,7 +210,7 @@ final class SharedKeyboardCheck {
                 return action.actionHandler?(action) ?? false
             }
             let canStart = perform("Start drag")
-            let announced = primaryButton.accessibilityValue == "Dragging" && dragButton.accessibilityLabel == "Drop"
+            let announced = primaryButton.accessibilityValue == "Mouse held" && dragButton.accessibilityLabel == "Drop"
                 && secondaryButton.accessibilityLabel == "Cancel drag"
                 && primaryButton.accessibilityCustomActions?.contains(where: { $0.name == "Drop" }) == true
             let canMove = perform("Move pointer right")

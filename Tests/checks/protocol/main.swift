@@ -668,5 +668,32 @@ let decodedInPlaceCatalogPick = Wire.decode(SelectSourceRequest.self, from: inPl
 check("in-place catalog pick: the hint applies if the window must stream by itself",
       decodedInPlaceCatalogPick?.preserveDesktopOnHost == "launch-1" && decodedInPlaceCatalogPick?.keepWindowInPlace == true)
 
+let firstDrag = UUID(), secondDrag = UUID()
+let dragDown = InputEvent.pointer(.leftDragDown, x: 0.3, y: 0.7)
+let taggedDrag = FinderDrag.input(dragDown, attempt: firstDrag)
+check("Finder drag: an earlier host still reads ordinary drag-down input", Wire.decode(InputEvent.self, from: taggedDrag) == dragDown)
+check("Finder drag: a new host sees the matching attempt", FinderDrag.attempt(in: taggedDrag) == firstDrag)
+check("Finder drag: an earlier client and normal clicks never request a receipt",
+      FinderDrag.attempt(in: Wire.encode(dragDown)) == nil && FinderDrag.attempt(in: Wire.encode(InputEvent.pointer(.leftDown, x: 0, y: 0))) == nil)
+check("Finder drag: a host without fresh drag takes the normal button", PointerAction.dragDown(supported: false) == .leftDown)
+check("Finder drag: a pre-existing file declaration and a new nonfile write are both misses",
+      !FinderDrag.confirmsFile(originalCount: 7, currentCount: 7, types: ["public.file-url"])
+      && !FinderDrag.confirmsFile(originalCount: 7, currentCount: 8, types: ["public.url", "public.utf8-plain-text"])
+      && !FinderDrag.confirmsFile(originalCount: 7, currentCount: 8, types: []))
+check("Finder drag: a fresh file declaration can confirm without reading contents",
+      FinderDrag.confirmsFile(originalCount: 7, currentCount: 8, types: ["public.file-url"])
+      && FinderDrag.confirmsFile(originalCount: 7, currentCount: 8, types: ["NSFilenamesPboardType"]))
+let firstReceipt = FinderDragReceipt(attempt: firstDrag), secondReceipt = FinderDragReceipt(attempt: secondDrag)
+var dragCue = FinderDrag.Feedback()
+dragCue.begin(attempt: nil)
+check("Finder drag: an older host or untagged hold shows just the held cue", dragCue.held && !dragCue.confirm(firstReceipt) && !dragCue.confirmed)
+dragCue.begin(attempt: firstDrag)
+check("Finder drag: holding a button alone cannot confirm a grab", dragCue.held && !dragCue.confirmed && !dragCue.confirm(secondReceipt))
+check("Finder drag: the matching receipt confirms once", dragCue.confirm(firstReceipt) && dragCue.confirmed && !dragCue.confirm(firstReceipt))
+dragCue.clear()
+check("Finder drag: drop, cancel and disconnect clear the cue and reject a late receipt", !dragCue.held && !dragCue.confirmed && !dragCue.confirm(firstReceipt))
+dragCue.begin(attempt: secondDrag)
+check("Finder drag: a new hold ignores a prior drag and recognizes its own", !dragCue.confirm(firstReceipt) && dragCue.confirm(secondReceipt))
+
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))

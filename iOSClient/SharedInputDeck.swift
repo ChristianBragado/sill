@@ -114,6 +114,7 @@ struct SharedInputDeck<Picture: View>: View {
                          onFingers: client.trackpadFingers,
                          latched: [], onModifiersConsumed: {},
                          sendGesture: { client.sendGesture($0, fingers: $1) },
+                         sendDragButton: client.sendTrackpadDragButton,
                          acceptsInput: acceptsInput)
                     .accessibilityHidden(!acceptsInput)
             }

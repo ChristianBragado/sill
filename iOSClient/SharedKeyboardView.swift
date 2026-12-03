@@ -89,6 +89,7 @@ final class SharedKeyboardSurface: UIView {
     private let dragIcon = UIImageView(image: UIImage(systemName: "lock.fill"))
     private let dragLabel = UILabel()
     private var presentedPrimary: SharedKeyboardGestures.Primary?
+    private var presentedConfirmation = false
     private var previousSize = CGSize.zero
     private static let page = "symbols"
 
@@ -141,6 +142,7 @@ final class SharedKeyboardSurface: UIView {
             client.onSharedKeyboardInputInvalidated = { [weak self] in self?.cancelInput() }
         }
         setActive(active)
+        if presentedConfirmation != client.sharedFinderDragConfirmed { refreshCaps() }
         #if DEBUG
         if active { client.keyboardCheck?.start(on: self, client: client) }
         #endif
@@ -275,19 +277,24 @@ final class SharedKeyboardSurface: UIView {
             button.tintColor = ink
             button.backgroundColor = selected ? UIColor(Palette.accent) : UIColor(special ? Palette.control : Palette.thumbTitleBar)
         }
-        if presentedPrimary != primary { presentDrag(primary) }
+        currentClient?.setSharedDragHeld(primary.showsDrag)
+        let confirmed = currentClient?.sharedFinderDragConfirmed == true
+        if presentedPrimary != primary || presentedConfirmation != confirmed { presentDrag(primary, confirmed: confirmed) }
     }
 
-    private func presentDrag(_ primary: SharedKeyboardGestures.Primary) {
+    private func presentDrag(_ primary: SharedKeyboardGestures.Primary, confirmed: Bool) {
         presentedPrimary = primary
+        presentedConfirmation = confirmed
         let dragging = primary.showsDrag
         let latched = primary == .latched
+        let state = practice != nil ? "Dragging" : confirmed ? "Item grabbed" : "Mouse held"
         hint.isHidden = dragging
         dragBadge.isHidden = !dragging
-        dragLabel.text = latched ? "Dragging · Slide on the keys" : "Dragging · Release Click to drop"
-        dragBadge.accessibilityLabel = latched ? "Dragging. Slide on the keys, drop or cancel." : "Dragging. Release Click to drop."
+        dragIcon.image = UIImage(systemName: confirmed ? "checkmark.circle.fill" : "lock.fill")
+        dragLabel.text = latched ? "\(state) · Slide on the keys" : "\(state) · Release Click to end"
+        dragBadge.accessibilityLabel = latched ? "\(state). Slide on the keys, drop or cancel." : "\(state). Release Click to end."
 
-        buttons[.primary]?.accessibilityValue = dragging ? "Dragging" : nil
+        buttons[.primary]?.accessibilityValue = dragging ? state : nil
         buttons[.primary]?.accessibilityHint = latched ? "Use the pointer actions to move while dragging." : "Hold while sliding another finger to drag."
         buttons[.primary]?.accessibilityCustomActions = pointerActions()
         buttons[.drag]?.accessibilityLabel = latched ? "Drop" : "Drag"
@@ -414,7 +421,9 @@ final class SharedKeyboardSurface: UIView {
             case .key(let key): keyReleased(key)
             case .modifier(let usage, let down): modifier(usage, down: down)
             case .primary(let down): pointer(down ? .leftDown : .leftUp)
-            case .dragDown: pointer(.dragDown(supported: practice != nil || currentClient?.hostFreshDrag == true))
+            case .dragDown:
+                let action = PointerAction.dragDown(supported: practice != nil || currentClient?.hostFreshDrag == true)
+                pointer(action, startsDrag: true)
             case .secondaryClick: pointer(.rightDown); pointer(.rightUp)
             case .escape:
                 send(.key(hidUsage: 0x29, down: true, modifiers: 0))
@@ -467,11 +476,13 @@ final class SharedKeyboardSurface: UIView {
         }
     }
 
-    private func pointer(_ action: PointerAction) {
+    private func pointer(_ action: PointerAction, startsDrag: Bool = false) {
         guard hasDestination else { return }
         catchUp()
         publishCursor()
-        send(.pointer(action, x: cursor.cursor.x, y: cursor.cursor.y))
+        let event = InputEvent.pointer(action, x: cursor.cursor.x, y: cursor.cursor.y)
+        if startsDrag, let client = currentClient { client.startSharedDrag(event) }
+        else { send(event) }
     }
 
     private func publishCursor() {
@@ -512,9 +523,9 @@ final class SharedKeyboardSurface: UIView {
         refreshCaps()
         if UIAccessibility.isVoiceOverRunning && previous != model.primary {
             let message = switch (previous, model.primary) {
-            case (_, .latched): "Dragging"
+            case (_, .latched): practice != nil ? "Dragging" : "Mouse held"
             case (_, .idle) where action == .cancel: "Drag canceled"
-            case (.latched, .idle): "Dropped"
+            case (.latched, .idle): practice != nil ? "Dropped" : "Mouse released"
             default: ""
             }
             if !message.isEmpty { UIAccessibility.post(notification: .announcement, argument: message) }
