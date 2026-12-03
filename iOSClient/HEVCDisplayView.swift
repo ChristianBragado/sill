@@ -585,18 +585,26 @@ final class StreamZoomModel: ObservableObject {
     func toggleReading(video: CGSize, logicalSize: CGSize?, intent: CGPoint?, pointer: CGPoint?) {
         if zoom.isZoomed {
             reset()
-        } else if zoom.pane.width > 0, zoom.pane.height > 0 {
-            reading = StreamZoom.Reading(intent: intent, pointer: pointer)
+        } else {
+            let focus = StreamZoom.Reading(intent: intent, pointer: pointer)
+            let next = focus.zoom(in: zoom.pane, video: video, logicalSize: logicalSize)
+            guard next.isZoomed else { return }
+            reading = focus
             startedWithRead = true
-            updateReading(video: video, logicalSize: logicalSize)
+            readingVideo = video
+            readingLogicalSize = logicalSize
+            publish(next)
         }
     }
 
     func updateReading(video: CGSize, logicalSize: CGSize?) {
         guard let reading else { return }
+        // The Mac can invalidate its size before the old frame leaves the screen. Leave the crop
+        // still over that frame, then size it from the new confirmation or a changed video.
+        let awaitingCapture = logicalSize == nil && readingLogicalSize != nil && video == readingVideo
         readingVideo = video
         readingLogicalSize = logicalSize
-        publish(reading.zoom(in: zoom.pane, video: video, logicalSize: logicalSize))
+        if !awaitingCapture { publish(reading.zoom(in: zoom.pane, video: video, logicalSize: logicalSize)) }
     }
 
     /// Read uses the same normalized anchor in the new video rect. A manual zoom keeps its usual

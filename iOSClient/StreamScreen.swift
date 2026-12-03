@@ -402,7 +402,7 @@ struct StreamScreen: View {
                 .onChange(of: (DuoLayout.of(geo.size).isPortrait || inputDeck != nil) && !hidden, initial: true) { _, portrait in
                     client.setPointerLayout(portrait: portrait)
                 }
-                .onChange(of: DuoLayout.drawsPhone(geo.size) || (DuoLayout.phoneArrangement && inputDeck != nil)) { _, available in
+                .onChange(of: isReadingCover(duo, posture: posture)) { _, available in
                     if !available { zoom.resetReading() }
                 }
                 // The clipboard's chip on screen or not: its 20 s run only while it is, and VoiceOver
@@ -1420,7 +1420,7 @@ struct StreamScreen: View {
                             }, close: { inputDeck = nil }) {
                 VStack(spacing: 0) {
                     liveContentArea(bar: .compact, screen: size, hidden: false, room: .zero, bookPage: nil)
-                    if showsReading && DuoLayout.phoneArrangement {
+                    if showsReading && isReadingCover(duo, posture: posture) {
                         StreamReadingButton(client: client, zoom: zoom)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .padding(.horizontal, 8)
@@ -1458,6 +1458,7 @@ struct StreamScreen: View {
             portrait(metrics: .regular, hidden: hidden, room: room, preview: preview)
         case .outerPortrait:
             portrait(metrics: DuoLayout.phoneArrangement ? .phone : .compact, largerKeyboard: largerKeyboard,
+                     showsReading: showsReading && isReadingCover(duo, posture: posture),
                      hidden: hidden, room: room, preview: preview)
         }
     }
@@ -1496,6 +1497,10 @@ struct StreamScreen: View {
     /// The picture, as the tour counts it: the Mac's first window list, a frame size and a source
     /// that streams. A Mac that refuses this device, or cannot capture, never gets here.
     private var showsReading: Bool { client.active == .desktop && pictureReady }
+
+    private func isReadingCover(_ layout: DuoLayout, posture: DuoPosture) -> Bool {
+        layout == .outerPortrait && posture.hinge == .closed && DuoLayout.phoneArrangement
+    }
 
     private var pictureReady: Bool {
         // Not in the off-console view: nothing the tour teaches reaches the Mac then (docs/off-console-plan.md).
@@ -1848,7 +1853,8 @@ struct StreamScreen: View {
 
     /// `largerKeyboard`: Larger Picture's keyboard on a phone (see `body`), nil otherwise. `hidden`, `room`,
     /// `preview`: full screen's, as `landscape`'s.
-    private func portrait(metrics: PortraitMetrics, largerKeyboard: CGFloat? = nil, hidden: Bool = false,
+    private func portrait(metrics: PortraitMetrics, largerKeyboard: CGFloat? = nil,
+                          showsReading: Bool = false, hidden: Bool = false,
                           room: CGRect = .zero, preview: Bool = false) -> some View {
         PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
                              keyboardShown: $keyboardShown,
@@ -1865,7 +1871,7 @@ struct StreamScreen: View {
                              takeTour: takeTour,
                              largerKeyboard: largerKeyboard,
                              zoom: zoom,
-                             showsReading: showsReading && metrics.phone,
+                             showsReading: showsReading,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
                              fullScreen: fullScreenRow,
