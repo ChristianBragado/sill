@@ -1831,8 +1831,13 @@ package final class StreamCoordinator {
 
     private func receiveDesktopFit(_ panel: Viewport, from device: ObjectIdentifier) {
         guard !synthetic, appKitLoop, routes[device] != nil, !revoked.contains(device) else { return }
-        desktopPanels[device] = panel
+        let previous = desktopPanels.updateValue(panel, forKey: device)
         let hostOptIn = panel.fitDesktop == nil && UserDefaults.standard.bool(forKey: "duoFitDesktop") && sessionPaired(device)
+        if previous == nil || previous?.fitDesktop != panel.fitDesktop {
+            let choice = panel.fitDesktop.map { $0 ? "on" : "off" } ?? "use Mac setting"
+            let size = ViewportBounds.whole(CGSize(width: panel.width, height: panel.height))
+            print("Desktop fit request: \(choice), panel \(size) pt, text scale \(panel.scale ?? 1).")
+        }
         changeDesktopFit(FitRequest.update(requestedFit, from: device, viewport: panel, pairedHostOptIn: hostOptIn))
     }
 
@@ -3952,6 +3957,7 @@ package final class StreamCoordinator {
                                  audioNote: t.sendAudio ? s.audio?.note : nil,
                                  sessionPaired: sessionPaired(id),
                                  supportsDesktopFit: appKitLoop && !synthetic,
+                                 desktopFitActive: streamShowsFit && fitSession?.request.owner == id,
                                  desktopFitNote: desktopFitNote)
     }
 

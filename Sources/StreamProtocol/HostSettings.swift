@@ -224,13 +224,16 @@ public struct HostSettingsState: Codable, Hashable, Sendable {
     public var sessionPaired: Bool?
     /// A fork host that understands Viewport.fitDesktop advertises it to this device.
     public var supportsDesktopFit: Bool?
+    /// True once this connection owns the fitted desktop and its capture has started.
+    public var desktopFitActive: Bool?
     /// The host's explanation when it cannot fit the desktop, or needs the user to take action.
     public var desktopFitNote: String?
 
     public init(settings: StreamSettings, persistent: Bool, virtualDisplayAvailable: Bool,
                 virtualDisplayNote: String? = nil, softwareEncoder: Bool, stream: RunningStream? = nil,
                 answering: Int? = nil, away: AwayQuality? = nil, link: LinkReport? = nil, audioNote: String? = nil,
-                sessionPaired: Bool? = nil, supportsDesktopFit: Bool? = nil, desktopFitNote: String? = nil) {
+                sessionPaired: Bool? = nil, supportsDesktopFit: Bool? = nil, desktopFitActive: Bool? = nil,
+                desktopFitNote: String? = nil) {
         self.settings = settings; self.persistent = persistent
         self.virtualDisplayAvailable = virtualDisplayAvailable; self.virtualDisplayNote = virtualDisplayNote
         self.softwareEncoder = softwareEncoder; self.stream = stream; self.answering = answering
@@ -238,6 +241,7 @@ public struct HostSettingsState: Codable, Hashable, Sendable {
         self.audioNote = audioNote
         self.sessionPaired = sessionPaired
         self.supportsDesktopFit = supportsDesktopFit
+        self.desktopFitActive = desktopFitActive
         self.desktopFitNote = desktopFitNote
     }
 }
