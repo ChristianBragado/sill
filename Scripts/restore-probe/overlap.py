@@ -90,6 +90,7 @@ def observe(proc, window, home, log):
             if not any(word in line for word in ("Client left:", "Desktop fit", "Streaming the fitted", "Client hello:", "Remote client connected:")):
                 continue
             event("host", line=line.strip())
+            recovered = "Desktop fit recovery verified" in line or "Desktop fit recovery finished" in line
             if state == "ready" and "Streaming the fitted" in line:
                 proc.stdin.write("hold\n")
                 proc.stdin.flush()
@@ -108,7 +109,7 @@ def observe(proc, window, home, log):
                 proc.stdin.flush()
                 event("replacement Fit received during old recovery; fixture resumed", old=old)
                 state = "verified"
-            elif state == "verified" and "Desktop fit recovery verified" in line:
+            elif state == "verified" and recovered:
                 state = "new"
             elif state == "new" and "Streaming the fitted" in line:
                 replacement = ledger().get("session")
@@ -117,7 +118,7 @@ def observe(proc, window, home, log):
                 event("replacement streaming; disconnect from Fit", replacement=replacement)
             elif state == "disconnect" and "Client left:" in line:
                 state = "home"
-            elif state == "home" and "Desktop fit recovery verified" in line:
+            elif state == "home" and recovered:
                 final = frame(window)
                 assert not journal.exists() and final and all(abs(a - b) <= 2 for a, b in zip(home, final)), (home, final)
                 event("passed", old=old, replacement=replacement, home=home, restored=final)

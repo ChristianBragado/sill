@@ -99,5 +99,20 @@ func run() async throws {
     try await wait { !stage.restoringReleasedDesktop }
     precondition(currentDisplay == nil && window.frame == window.home && !FileManager.default.fileExists(atPath: store.file.path))
     mark("A request held beyond six seconds can fit after verified asynchronous recovery")
+
+    let clamped = UUID()
+    _ = try await stage.prepare(session: clamped, size: phone, refreshHz: 60)
+    let writesBeforeRelease = window.hostWrites
+    window.clampedHome = window.home.offsetBy(dx: 12, dy: 16)
+    precondition(!stage.release(session: clamped))
+    precondition(window.frame == window.clampedHome && window.hostWrites == writesBeforeRelease + 1)
+    // The app accepted the move onto the home display but adjusted its frame. The person now
+    // chooses another spot on that same display before the next WindowServer confirmation.
+    let userFrame = window.home.offsetBy(dx: 52, dy: 62)
+    window.frame = userFrame
+    try await wait { stage.cleanupTask == nil || window.hostWrites > writesBeforeRelease + 1 }
+    precondition(window.hostWrites == writesBeforeRelease + 1 && window.frame == userFrame)
+    precondition(currentDisplay == nil && !FileManager.default.fileExists(atPath: store.file.path))
+    mark("One restore write reached home; the user's new frame survived every subsequent pass")
 }
 try await run()

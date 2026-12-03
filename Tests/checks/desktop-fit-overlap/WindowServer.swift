@@ -8,10 +8,13 @@ final class TestWindow {
     var busy = false
     var busyLookups = 0
     var failAfterMove = false
+    var clampedHome: CGRect?
+    var hostWrites = 0
     let owner = DesktopFitJournal.Owner(pid: 42, bundle: "test.window", launched: Date())
 
     func move(to destination: CGRect) {
-        frame = destination
+        hostWrites += 1
+        frame = destination == home ? (clampedHome ?? home) : destination
     }
 }
 
@@ -49,7 +52,7 @@ final class VirtualDisplay {
     }
     func waitUntilOnline(timeout: TimeInterval) async -> Bool { true }
     func destroy() {
-        precondition(currentDisplay === self && window.frame == window.home, "Destroyed display before window returned")
+        precondition(currentDisplay === self && CGDisplayBounds(1).contains(window.frame), "Destroyed display before window returned")
         currentDisplay = nil
     }
 }
