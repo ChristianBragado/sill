@@ -51,6 +51,7 @@ final class SharedKeyboardSurface: UIView {
     private var buttons: [Target: UIButton] = [:]
     private var hitZones: [(CGRect, Target)] = []
     private let hint = UILabel()
+    private let extraPad = UIView()
     private var previousSize = CGSize.zero
     private static let page = "symbols"
     private static let shiftedPunctuation = Dictionary(uniqueKeysWithValues: zip(
@@ -60,6 +61,10 @@ final class SharedKeyboardSurface: UIView {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         isAccessibilityElement = false
+        extraPad.backgroundColor = UIColor(Palette.trackpad)
+        extraPad.layer.cornerRadius = 12
+        extraPad.layer.cornerCurve = .continuous
+        addSubview(extraPad)
         hint.text = "Tap to type · Slide to point · Two fingers to scroll"
         hint.font = .preferredFont(forTextStyle: .footnote)
         hint.adjustsFontForContentSizeCategory = true
@@ -202,14 +207,22 @@ final class SharedKeyboardSurface: UIView {
         }
         hitZones.removeAll(keepingCapacity: true)
         let hintHeight = min(22, bounds.height * 0.085)
-        let rowHeight = max(0, bounds.height - hintHeight) / CGFloat(rows.count)
-        hint.frame = CGRect(x: 0, y: bounds.height - hintHeight, width: bounds.width, height: hintHeight)
+        // The right page of a half-open book can be taller than a keyboard.
+        // Use that spare area for pointing instead of stretching the caps vertically.
+        let rowHeight = min(64, max(0, bounds.height - hintHeight) / CGFloat(rows.count))
+        let spare = bounds.height - rowHeight * CGFloat(rows.count)
+        let hasWell = spare > 54
+        let keyTop = hasWell ? spare : max(0, spare - hintHeight) / 2
+        extraPad.isHidden = !hasWell
+        extraPad.frame = CGRect(x: 2, y: 2, width: max(0, bounds.width - 4), height: max(0, spare - 6))
+        hint.frame = CGRect(x: 0, y: hasWell ? (spare - hintHeight) / 2 : bounds.height - hintHeight,
+                            width: bounds.width, height: hintHeight)
         for (i, row) in rows.enumerated() {
             let inset: CGFloat = i == 1 ? bounds.width * 0.042 : 0
             let unit = (bounds.width - 2 * inset) / row.reduce(0) { $0 + $1.weight }
             var x = inset
             for cap in row {
-                let box = CGRect(x: x, y: CGFloat(i) * rowHeight, width: unit * cap.weight, height: rowHeight)
+                let box = CGRect(x: x, y: keyTop + CGFloat(i) * rowHeight, width: unit * cap.weight, height: rowHeight)
                 let button = buttons[cap.target]!
                 button.frame = box.insetBy(dx: min(2, box.width / 10), dy: min(2.5, rowHeight / 10))
                 let size = min(25, max(14, rowHeight * 0.46))
@@ -302,8 +315,10 @@ final class SharedKeyboardSurface: UIView {
 
     private func keyReleased(_ key: String) {
         if key == Self.page { numbers.toggle(); buildKeys(); return }
-        if held.intersection(.shortcutMakers).isEmpty, key != "\u{8}", key != "\n" {
-            send(.text(shifted(key, held.contains(.shift))))
+        // Committed text releases host-held modifiers. While Shift is down, send
+        // the physical key so a subsequent Shift-click remains a modified click.
+        if held.isEmpty, key != "\u{8}", key != "\n" {
+            send(.text(key))
         } else if let character = key.first {
             // A shifted symbol has the physical usage of its unshifted US key.
             let unshifted = Self.shiftedPunctuation.first { $0.value == character }?.key ?? character

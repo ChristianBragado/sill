@@ -345,6 +345,9 @@ def photograph(udid, app, cases, folder, blank):
         # The app is in front before the Duo folds: closing over the Home Screen puts it to sleep.
         if pose and pose != current:
             set_pose(udid, pose)
+            # A display handoff can relaunch the scene without the case's arguments.
+            # Install the intended mock scene on the now-active display.
+            run(["xcrun", "simctl", "launch", "--terminate-running-process", udid, bundle, *args])
             current = pose
         time.sleep(wait)
         path = os.path.join(folder, f"{name}.png")
