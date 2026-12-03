@@ -1,0 +1,111 @@
+import CoreGraphics
+
+typealias Event = SharedKeyboardGestures.Output
+func p(_ x: CGFloat, _ y: CGFloat = 0) -> CGPoint { CGPoint(x: x, y: y) }
+func expect(_ actual: [Event], _ expected: [Event], line: Int = #line) {
+    guard actual == expected else { fatalError("Line \(line): expected \(expected), got \(actual)") }
+}
+
+var board = SharedKeyboardGestures()
+let sentence = "Find the file, then open it."
+var typed: [Event] = []
+for (i, character) in sentence.enumerated() {
+    let id = i + 1
+    typed += board.began(id, at: p(20, 48), target: .key(String(character)))
+    typed += board.moved([id: p(21, 49)])
+    typed += board.ended([id: p(22, 49)])
+}
+expect(typed, sentence.map { .key(String($0)) })
+
+// Two thumbs land and lift in a batch. A partial movement update cannot reorder the keys.
+expect(board.began(4, at: p(20), target: .key("f")), [])
+expect(board.began(5, at: p(130), target: .key("i")), [])
+precondition(board.highlighted == [.key("f"), .key("i")])
+expect(board.moved([5: p(128, 2)]), [])
+expect(board.ended([5: p(130), 4: p(19)]), [.key("f"), .key("i")])
+precondition(board.highlighted.isEmpty)
+
+// Twenty swipes traverse key widths, alternating direction; one is reported only on lift.
+// All movement is relative, even after landing at a completely different position.
+for i in 0..<20 {
+    let direction: CGFloat = i.isMultiple(of: 2) ? 1 : -1
+    let x: CGFloat = direction == 1 ? 10 : 240
+    expect(board.began(i, at: p(x, 60), target: .key("s")), [])
+    if i == 19 {
+        expect(board.ended([i: p(x + direction * 120, 60)]), [.pointer(p(direction * 120))])
+    } else {
+        expect(board.moved([i: p(x + direction * 48, 60)]), [.pointer(p(direction * 48))])
+        precondition(board.highlighted.isEmpty)
+        expect(board.moved([i: p(x + direction * 120, 60)]), [.pointer(p(direction * 72))])
+        expect(board.ended([i: p(x + direction * 120, 60)]), [])
+    }
+}
+print("Exact sentence and two overlapping key taps passed. 20 swipes, 0 keys, 0 clicks.")
+
+// Returning to the original key does not turn a stroke back into a tap.
+expect(board.began(1, at: .zero, target: .key("r")), [])
+expect(board.moved([1: p(12)]), [.pointer(p(12))])
+expect(board.ended([1: .zero]), [.pointer(p(-12))])
+
+// The control holds the Mac's button while an independent touch moves, even by one point.
+expect(board.began(1, at: p(30), target: .primary), [.primary(down: true)])
+expect(board.began(2, at: p(40), target: .key("m")), [])
+expect(board.moved([2: p(41)]), [.pointer(p(1))])
+expect(board.moved([2: p(95)]), [.pointer(p(54))])
+expect(board.ended([1: p(30), 2: p(99)]), [.pointer(p(4)), .primary(down: false)])
+expect(board.began(1, at: .zero, target: .secondary), [])
+expect(board.ended([1: p(1)]), [.secondaryClick])
+expect(board.began(1, at: .zero, target: .secondary), [])
+expect(board.ended([1: p(20)]), [])
+
+// Scroll starts only when both fingers have moved in the same direction. A partial update moves
+// the centroid by half the step of that finger. One lift closes once; the tail cannot type or click.
+expect(board.began(1, at: .zero, target: .key("h")), [])
+expect(board.began(2, at: p(40), target: .key("k")), [])
+expect(board.moved([1: p(0, 10)]), [])
+expect(board.moved([2: p(40, 10)]), [.scrollBegan, .scroll(p(0, 10))])
+expect(board.moved([1: p(0, 14)]), [.scroll(p(0, 2))])
+expect(board.ended([2: p(40, 14)]), [.scroll(p(0, 2)), .scrollEnded])
+expect(board.moved([1: p(40, 48)]), [])
+expect(board.ended([1: p(40, 48)]), [])
+
+// Opposing motion and a third finger joining a scroll suppress all taps until lift.
+expect(board.began(1, at: .zero, target: .key("a")), [])
+expect(board.began(2, at: p(50), target: .key("s")), [])
+expect(board.ended([1: p(-16), 2: p(66)]), [])
+expect(board.began(1, at: .zero, target: .surface), [])
+expect(board.began(2, at: p(10), target: .surface), [])
+expect(board.moved([1: p(10), 2: p(20)]), [.scrollBegan, .scroll(p(10))])
+expect(board.began(3, at: p(30), target: .key("e")), [.scrollEnded])
+expect(board.ended([1: p(10), 2: p(20), 3: p(30)]), [])
+
+let cmd: UInt16 = 0xE3, shift: UInt16 = 0xE1
+expect(board.began(1, at: .zero, target: .modifier(cmd)), [.modifier(cmd, down: true)])
+expect(board.began(2, at: .zero, target: .key("a")), [])
+expect(board.ended([1: .zero, 2: .zero]), [.key("a"), .modifier(cmd, down: false)])
+// The earlier lift of a rolled Shift still capitalizes the key that landed with Shift.
+expect(board.began(1, at: .zero, target: .modifier(shift)), [.modifier(shift, down: true)])
+expect(board.began(2, at: .zero, target: .key("t")), [])
+expect(board.ended([1: .zero]), [.modifier(shift, down: false)])
+expect(board.ended([2: .zero]), [.modifier(shift, down: true), .key("t"), .modifier(shift, down: false)])
+
+// Duplicate touches on one held control cannot release it early. Cancellation unwinds the click
+// before its modifier exactly once, without committing the key. Old UIKit lifts are inert.
+expect(board.began(1, at: .zero, target: .modifier(shift)), [.modifier(shift, down: true)])
+expect(board.began(2, at: .zero, target: .modifier(shift)), [])
+expect(board.ended([1: .zero]), [])
+expect(board.began(3, at: .zero, target: .primary), [.primary(down: true)])
+expect(board.began(4, at: .zero, target: .key("u")), [])
+expect(board.moved([4: p(12)]), [.pointer(p(12))])
+expect(board.cancelAll(), [.primary(down: false), .modifier(shift, down: false)])
+expect(board.cancelAll(), [])
+expect(board.ended([2: .zero, 3: .zero, 4: p(12)]), [])
+precondition(board.highlighted.isEmpty)
+expect(board.began(1, at: .zero, target: .key("n")), [])
+expect(board.began(2, at: p(40), target: .key("m")), [])
+expect(board.moved([1: p(20), 2: p(60)]), [.scrollBegan, .scroll(p(20))])
+expect(board.cancelAll(), [.scrollEnded])
+expect(board.ended([1: p(20), 2: p(60)]), [])
+expect(board.began(1, at: .zero, target: .key("b")), [])
+expect(board.ended([1: .zero]), [.key("b")])
+print("Drag, secondary click, phased scroll, modifier chords, cancellation and fresh input passed.")
