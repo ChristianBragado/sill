@@ -14,12 +14,33 @@ struct CoverZoomControl: View {
     var width: CGFloat = 62
     var height: CGFloat = 44
     var enabled = true
+    var usesSheetAtAccessibilitySizes = false
     let setLevel: (CGFloat) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var showsLevels = false
 
     var body: some View {
+        Group {
+            if usesSheetAtAccessibilitySizes && dynamicType.isAccessibilitySize {
+                button.sheet(isPresented: $showsLevels) {
+                    ScrollView {
+                        levels.frame(maxWidth: .infinity)
+                    }
+                    .presentationDragIndicator(.visible)
+                }
+            } else {
+                button.popover(isPresented: $showsLevels, arrowEdge: .top) {
+                    levels.presentationCompactAdaptation(.popover)
+                }
+            }
+        }
+        .onChange(of: enabled) { _, available in
+            if !available { showsLevels = false }
+        }
+    }
+
+    private var button: some View {
         Button { showsLevels.toggle() } label: {
             VStack(spacing: 2) {
                 Text("Aa")
@@ -42,13 +63,6 @@ struct CoverZoomControl: View {
         .accessibilityHint("Open reading, zoom levels and whole view.")
         .accessibilityIdentifier("cover-picture-zoom")
         .accessibilityShowsLargeContentViewer { Label("Picture Zoom", systemImage: "magnifyingglass") }
-        .popover(isPresented: $showsLevels, arrowEdge: .top) {
-            levels
-                .presentationCompactAdaptation(.popover)
-        }
-        .onChange(of: enabled) { _, available in
-            if !available { showsLevels = false }
-        }
     }
 
     private var levels: some View {

@@ -400,7 +400,8 @@ private struct ReadPracticeScene: View {
             CoverZoomControl(scale: zoom.zoom.scale,
                              reading: .init(title: "Read", symbol: "arrow.up.left.and.arrow.down.right",
                                             hint: "Magnify the ferry timetable.", perform: onRead),
-                             enabled: model.step != .wholeView || zoom.zoom.isZoomed, setLevel: onLevel)
+                             enabled: model.step != .wholeView || zoom.zoom.isZoomed,
+                             usesSheetAtAccessibilitySizes: true, setLevel: onLevel)
                 .frame(maxWidth: .infinity, alignment: .trailing)
 
             if model.step == .answer {
