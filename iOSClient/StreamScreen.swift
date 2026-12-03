@@ -3113,6 +3113,11 @@ struct AppDrawer: View {
                           markedCurrent: current, discloses: app.windows.count > 1, action: { show(app) }) {
                     AppIcon(image: client.icons[app.id], name: app.name, size: 32, radius: 9, fontSize: 12)
                 }
+                .contextMenu {
+                    if client.active == .desktop, app.windows.count == 1, let window = app.windows.first {
+                        streamWindowAction(window)
+                    }
+                }
                 .accessibilityAddTraits(current ? .isSelected : [])
                 .accessibilityHint(app.windows.count > 1 ? "Choose a window." : "")
             }
@@ -3132,7 +3137,36 @@ struct AppDrawer: View {
 
     private func windowRow(_ window: WindowInfo, current: Bool, showAppName: Bool = false) -> some View {
         let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return DrawerRow(height: 50, highlighted: current, title: title.isEmpty ? "Untitled window" : title,
+        return HStack(spacing: 0) {
+            drawerWindow(window, title: title, current: current, showAppName: showAppName)
+            if client.active == .desktop && !client.macLocked {
+                Button {
+                    streamWindow(window)
+                } label: {
+                    Image(systemName: "macwindow")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.accent)
+                .accessibilityLabel("Stream only \(title.isEmpty ? window.appName : title)")
+                .accessibilityHint("Opens a single window with Focus and Compose.")
+            }
+        }
+    }
+
+    private func streamWindow(_ window: WindowInfo) {
+        guard !client.macLocked, client.windows.contains(where: { $0.id == window.id }) else { return }
+        client.select(.window(window.id))
+        cancel()
+    }
+
+    private func streamWindowAction(_ window: WindowInfo) -> some View {
+        Button { streamWindow(window) } label: { Label("Stream This Window", systemImage: "macwindow") }
+    }
+
+    private func drawerWindow(_ window: WindowInfo, title: String, current: Bool, showAppName: Bool) -> some View {
+        DrawerRow(height: 50, highlighted: current, title: title.isEmpty ? "Untitled window" : title,
                          trailing: showAppName ? window.appName : nil, markedCurrent: current, action: { select(window) }) {
             Group {
                 if let preview = client.thumbnails[window.id] {
