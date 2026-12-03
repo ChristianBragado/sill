@@ -31,12 +31,23 @@ import StreamProtocol
 @MainActor
 final class MenuMirror {
     struct Target: Equatable {
+        struct DesktopShortcut: Equatable {
+            let window: UInt32
+            let display: UInt32
+        }
+
         let pid: pid_t
         let app: String
         let bundleID: String?
         /// The streamed window, for a window source: another window of the same app keeps the
         /// version (the same menus) but not the cache (its key window, so its states, changed).
         var window: UInt32? = nil
+        var desktopShortcut: DesktopShortcut? = nil
+
+        var shortcutWindow: UInt32? {
+            guard !MacMenuShortcuts.keys(for: bundleID).isEmpty else { return nil }
+            return desktopShortcut?.window ?? window
+        }
     }
 
     private let server: StreamServer
@@ -48,10 +59,14 @@ final class MenuMirror {
     /// The app behind the current source, asked when the first device subscribes (the coordinator
     /// tells the mirror of changes only while someone subscribes).
     var currentTarget: () -> Target? = { nil }
+    var canUseShortcuts: () -> Bool = { true }
+    /// A final focus check on the Accessibility queue, immediately before a shortcut acts.
+    var shortcutIsFocused: @Sendable (pid_t, UInt32) -> Bool = { _, _ in false }
     /// The first device subscribed (true) or the last one left (false).
     var onSubscribersChanged: ((Bool) -> Void)?
 
     private(set) var target: Target?
+    private var shortcutContext = UUID()
     /// One for all devices, from 1 each launch: +1 whenever the target changes, or a re-read finds
     /// the top level changed. Ids are good within one version only.
     private(set) var version = 1
@@ -126,6 +141,7 @@ final class MenuMirror {
     /// keeps the version, its menus and ids, but not the cache: its states were computed for
     /// another key window. Any other change moves the version. True for the same app.
     private func adopt(_ t: Target?) -> Bool {
+        if target != t { shortcutContext = UUID() }
         if let t, let old = target, t.pid == old.pid {
             target = t
             cache.clear()
@@ -303,9 +319,14 @@ final class MenuMirror {
         }
         // A locked Mac reads no menu (LockPolicy): this fetch came before the lock and waited its turn.
         if isLocked() { refuse(LockPolicy.menuNote); return }
+        refreshShortcutTarget(r.shortcutContext)
         // What the device showed for the menu: the item at the id must still have it (an id is a place).
         let shown = r.title ?? ""
         guard r.version == version, let path, let t = target, !shown.isEmpty else { refuse(MenuRefusal.changedNote); return }
+        func stillMatches() -> Bool {
+            r.version == version && target?.pid == t.pid && matchesShortcut(r.shortcutContext, target: t)
+        }
+        guard stillMatches() else { refuse(MenuRefusal.changedNote); return }
         if stale {
             answer(MacMenu(version: version, answering: r.token, menu: path.id, items: [], stale: true, note: note))
             return
@@ -323,7 +344,7 @@ final class MenuMirror {
         }
         let v = version
         let frontmost = await prepare()
-        guard v == version, target?.pid == t.pid else { refuse(MenuRefusal.changedNote); return }
+        guard stillMatches() else { refuse(MenuRefusal.changedNote); return }
         // Still not frontmost: a read now would return the last validation, an inactive app's too.
         if !frontmost, let e = cache.fresh(path.id, title: shown, now: CFAbsoluteTimeGetCurrent(), frontmostNow: false) { cached(e); return }
         // Brought forward after a read made while it was not: AppKit validates the menu again only
@@ -331,7 +352,7 @@ final class MenuMirror {
         let wait = frontmost ? cache.wait(path.id, now: CFAbsoluteTimeGetCurrent()) : 0
         if wait > 0 {
             try? await Task.sleep(for: .seconds(wait))
-            guard v == version, target?.pid == t.pid else { refuse(MenuRefusal.changedNote); return }
+            guard stillMatches() else { refuse(MenuRefusal.changedNote); return }
         }
         // The activation and the wait can take a second and a half: the same checks again, now.
         guard subscribers[cid] != nil, !cutOff.contains(cid) else { return }
@@ -368,7 +389,7 @@ final class MenuMirror {
             }
             return (top, reader.items(pid: t.pid, of: opener, path: path, shown: shown, ancestors: ancestors, until: until))
         }
-        guard v == version, target?.pid == t.pid else { refuse(MenuRefusal.changedNote); return }
+        guard stillMatches() else { refuse(MenuRefusal.changedNote); return }
         if let topResult { applyTop(topResult, target: t) }
         // What that read found goes to the subscribers first: a changed top level (a new version), the
         // app gone or not answering, or a top level read here for the first time in this version (its
@@ -474,7 +495,17 @@ final class MenuMirror {
             return true
         }
         if cutOffNow() || lockedNow() { return }
+        refreshShortcutTarget(r.shortcutContext)
         guard r.version == version, let path, let t = target else { refuse(.changed, what: shownID); return }
+        let shortcut: MenuReader.Shortcut?
+        if let context = r.shortcutContext, let key = r.shortcutKey, let window = t.shortcutWindow,
+           matchesShortcut(context, target: t), MacMenuShortcuts.keys(for: t.bundleID).contains(key.uppercased()) {
+            let isFocused = shortcutIsFocused
+            shortcut = .init(key: key, isFocused: { isFocused(t.pid, window) })
+        } else {
+            guard r.shortcutContext == nil, r.shortcutKey == nil else { refuse(.changed, what: shownID); return }
+            shortcut = nil
+        }
         // One of the bar's menus: AXPress there would open it on the Mac, which then sits in menu
         // tracking. A device never sends one; refused before anything is activated or read.
         guard path.indexes.count >= 2 else { refuse(.changed, what: logPath(path, app: t.app)); return }
@@ -484,14 +515,18 @@ final class MenuMirror {
         let waited = CFAbsoluteTimeGetCurrent() - arrived
         if RequestDeadline.expired(waited: waited, rttMs: roundTrips[cid]) { refuse(.late(waited), what: logPath(path, app: t.app)); return }
         let v = version
-        _ = await prepare()
+        let prepared = await prepare()
         if cutOffNow() || lockedNow() { return }           // cut off, or locked, while its app came forward
-        guard v == version, target?.pid == t.pid else { refuse(.changed, what: shownID); return }
+        refreshShortcutTarget(r.shortcutContext)
+        guard v == version, target?.pid == t.pid, matchesShortcut(r.shortcutContext, target: t),
+              shortcut == nil || prepared else { refuse(.changed, what: shownID); return }
         let reader = self.reader
         let kept = elements[path]?.element
         let shown = r.title
         let ancestors = ancestorTitles(path)
-        let result = await onMenus { reader.press(pid: t.pid, element: kept, path: path, shownTitle: shown, ancestors: ancestors) }
+        let result = await onMenus {
+            reader.press(pid: t.pid, element: kept, path: path, shownTitle: shown, ancestors: ancestors, shortcut: shortcut)
+        }
         // A press can change any state.
         cache.clear()
         let what = logPath(path, app: t.app, last: result.foundTitle)
@@ -515,6 +550,17 @@ final class MenuMirror {
             if why == .gone, target?.pid == t.pid { targetGone(); publishTop() }
             if why == .notAnswering, target?.pid == t.pid, !stale { becomeStale(t); publishTop() }
         }
+    }
+
+    /// Polling may not have picked up an app or window change yet.
+    private func refreshShortcutTarget(_ context: UUID?) {
+        guard let context, context == shortcutContext, canUseShortcuts() else { return }
+        setTarget(currentTarget())
+    }
+
+    private func matchesShortcut(_ context: UUID?, target expected: Target) -> Bool {
+        guard let context else { return true }
+        return canUseShortcuts() && expected.shortcutWindow != nil && target == expected && shortcutContext == context
     }
 
     /// The titles of the menus on the way to `path` (every part but the last), as read in this
@@ -598,6 +644,7 @@ final class MenuMirror {
 
     private func targetGone() {
         target = nil
+        shortcutContext = UUID()
         newVersion()
     }
 
@@ -630,7 +677,7 @@ final class MenuMirror {
     private func topMessage(answering: Int?) -> MacMenu {
         guard let t = target else { return MacMenu(version: version, menus: [], answering: answering) }
         return MacMenu(version: version, app: label(t.app), bundleID: t.bundleID, menus: top, answering: answering,
-                       stale: stale ? true : nil, note: note)
+                       stale: stale ? true : nil, note: note, shortcutContext: t.shortcutWindow == nil ? nil : shortcutContext)
     }
 
     /// The top level to every subscriber (but `except`), when it differs from the last one sent:

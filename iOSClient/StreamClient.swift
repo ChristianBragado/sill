@@ -5079,12 +5079,13 @@ extension StreamClient {
         fetchMenu(id: id, version: row.version, title: row.title, completion: completion)
     }
 
-    private func fetchMenu(id: String, version: Int?, title: String, completion: @escaping (MacMenuState.Content) -> Void) {
+    private func fetchMenu(id: String, version: Int?, title: String, shortcut: MacMenuState.ShortcutScope? = nil,
+                           completion: @escaping (MacMenuState.Content) -> Void) {
         menuKey += 1
         let key = menuKey
         let token = menuToken
         let now = ProcessInfo.processInfo.systemUptime
-        switch menus.fetch(id, title: title, version: version, key: key, token: token, now: now) {
+        switch menus.fetch(id, title: title, version: version, key: key, token: token, now: now, shortcut: shortcut) {
         case .send(let request):
             menuToken += 1
             menuCompletions[key] = completion
@@ -5106,10 +5107,29 @@ extension StreamClient {
         }
     }
 
+    /// Find shortcuts in the current app's live menu rows when the pull-down opens.
+    func fetchMenuShortcuts(for shortcut: MacMenuState.ShortcutScope, completion: @escaping ([MacMenuState.Row]) -> Void) {
+        guard menus.shortcutScope == shortcut else { completion([]); return }
+        let pending = DispatchGroup()
+        var rows: [MacMenuState.Row] = []
+        for menu in menus.menus where menu.enabled {
+            guard let id = menu.id else { continue }
+            pending.enter()
+            fetchMenu(id: id, version: shortcut.version, title: menu.title, shortcut: shortcut) { content in
+                if case .sections(let sections, _) = content { rows += sections.flatMap { $0 } }
+                pending.leave()
+            }
+        }
+        pending.notify(queue: .main) { [weak self] in
+            guard self?.menus.shortcutScope == shortcut else { completion([]); return }
+            completion(MacMenuState.shortcutRows(in: rows, scope: shortcut))
+        }
+    }
+
     /// An item chosen in a menu: a kind 25 with the version its row came in and the title shown, or
     /// a refusal told at once (the app not answering on the Mac). Main thread.
-    func pressMenuItem(_ row: MacMenuState.Row) {
-        switch menus.press(row, token: menuToken) {
+    func pressMenuItem(_ row: MacMenuState.Row, shortcut: MacMenuState.ShortcutScope? = nil) {
+        switch menus.press(row, token: menuToken, shortcut: shortcut) {
         case .send(let request)?:
             menuToken += 1
             onCaretMayMove?()

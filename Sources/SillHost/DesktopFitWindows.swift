@@ -13,13 +13,13 @@ struct DesktopFitWindows {
     private typealias Token = @convention(c) (AXUIElement) -> Unmanaged<CFData>?
     private typealias Decode = @convention(c) (CFData) -> Unmanaged<AXUIElement>?
 
-    private static func symbol<T>(_ name: String, _ type: T.Type) -> T? {
+    nonisolated private static func symbol<T>(_ name: String, _ type: T.Type) -> T? {
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: T.self) }
     }
     private let connection = symbol("CGSMainConnectionID", Connection.self)
     private let managed = symbol("CGSCopyManagedDisplaySpaces", ManagedSpaces.self)
     private let spaces = symbol("CGSCopySpacesForWindows", WindowSpaces.self)
-    private static let number = symbol("_AXUIElementGetWindow", WindowID.self)
+    nonisolated private static let number = symbol("_AXUIElementGetWindow", WindowID.self)
     private let encode = symbol("_AXUIElementRemoteTokenCreate", Token.self)
     private let decode = symbol("_AXUIElementCreateWithRemoteToken", Decode.self)
 
@@ -61,7 +61,7 @@ struct DesktopFitWindows {
         return ids.first(where: { CGDisplayIsBuiltin($0) != 0 }) ?? (ids.contains(CGMainDisplayID()) ? CGMainDisplayID() : ids.first)
     }
 
-    static func windowID(of element: AXUIElement) -> CGWindowID? {
+    nonisolated static func windowID(of element: AXUIElement) -> CGWindowID? {
         var id: CGWindowID = 0
         return number?(element, &id) == .success && id != 0 ? id : nil
     }
@@ -112,6 +112,30 @@ struct DesktopFitWindows {
             if let id = Self.windowID(of: element) { return id }
         }
         return nil
+    }
+
+    /// A shortcut must stop if the exact keyboard window cannot be confirmed.
+    nonisolated static func exactFocusedWindowID(pid: pid_t) -> CGWindowID? {
+        guard number != nil else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let window = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.15)
+        return windowID(of: window)
+    }
+
+    nonisolated static func isFocused(pid: pid_t, window: CGWindowID) -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.15)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
+        var focusedPID: pid_t = 0
+        guard AXUIElementGetPid(value as! AXUIElement, &focusedPID) == .success, focusedPID == pid else { return false }
+        return exactFocusedWindowID(pid: pid) == window
     }
 
     func focus() -> DesktopFitJournal.Focus? {

@@ -13,7 +13,7 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cp "$ROOT"/Sources/StreamProtocol/*.swift "$T"/
 files=(MenuReader MenuFormat MenuPolicy)
-[ "$HARNESS" = mirror ] && files+=(MenuMirror)
+[ "$HARNESS" = mirror ] && files+=(MenuMirror LockPolicy)
 [ "$HARNESS" = close ] && files=(WindowSizer WindowRestore)
 for f in "${files[@]}"; do
   sed -e '/^import StreamProtocol$/d' -e '/^import Network$/d' -e 's/NWConnection/FakeConnection/g' \

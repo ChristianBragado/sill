@@ -410,6 +410,41 @@ func dynamic(_ m: MacMenu?) -> Int { Int(m?.items?.compactMap { $0.title }.first
     check(sixW == "4.23" && sixR?.items?.count == 500 && sixR?.more == 100 && mirror.version == vW,
           "Probe in a new menu: 600 Items (\(sixW)) found again by walking, read, the version kept")
 
+    // A same-app window change keeps the menu tree version, but changes the shortcut context.
+    let shortcutClient = FakeConnection("shortcut")
+    let firstWindow = MenuMirror.Target(pid: pid, app: "menufixture", bundleID: "com.apple.TextEdit", window: 101)
+    var secondWindow = firstWindow
+    secondWindow.window = 102
+    current = firstWindow
+    mirror.setTarget(current)
+    let scopedTop = await fetch(shortcutClient, nil, nil)
+    if let context = scopedTop?.shortcutContext, let version = scopedTop?.version {
+        let editToken = next()
+        mirror.fetch(FetchMenu(version: version, id: "3", title: "Edit", token: editToken, shortcutContext: context),
+                     from: shortcutClient, who: shortcutClient.name)
+        let edit = await answer(shortcutClient, editToken)
+        check(edit?.items?.contains { $0.key == "⌘Z" } == true, "the captured window's shortcut fetch reads the native menu")
+        var prepared = false
+        mirror.prepare = { prepared = true; return true }
+        current = secondWindow
+        let staleToken = next()
+        mirror.press(PressMenuItem(version: version, id: "3.0", title: "Undo", token: staleToken,
+                                   shortcutContext: context, shortcutKey: "⌘Z"),
+                     from: shortcutClient, who: shortcutClient.name)
+        let staleChoice = await answer(shortcutClient, staleToken)
+        check(staleChoice?.pressed == false && !prepared && mirror.version == version,
+              "a shortcut from the sibling window is refused before preparation even if the menu version is unchanged")
+        let newTop = await fetch(shortcutClient, nil, nil)
+        check(newTop?.shortcutContext != nil && newTop?.shortcutContext != context,
+              "the second window publishes a fresh shortcut context")
+        mirror.prepare = { true }
+    } else {
+        check(false, "a supported app with a streamed window advertises its shortcut context")
+    }
+    mirror.clientLeft(shortcutClient)
+    current = fixtureTarget
+    mirror.setTarget(current)
+
     // H8: the app quits.
     // The runner, the fixture's parent, kills and reaps it: a zombie still answers kill(pid, 0).
     await sleep(1.1)                                         // no read of Probe left in the cache

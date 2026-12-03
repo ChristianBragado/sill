@@ -127,6 +127,13 @@ struct MacMenuState: Equatable {
         var menus: [Row]
         var stale: Bool
         var note: String?
+        var shortcuts: ShortcutScope? = nil
+    }
+
+    struct ShortcutScope: Equatable {
+        let bundleID: String
+        let context: UUID
+        let version: Int
     }
 
     static let changedNote = "The menus changed. Open the menu again."
@@ -141,6 +148,8 @@ struct MacMenuState: Equatable {
 
     private(set) var version: Int?
     private(set) var app: String?
+    private(set) var bundleID: String?
+    private var shortcutContext: UUID?
     /// The top level, each a `.submenu` row, in the Mac's order.
     private(set) var menus: [Row] = []
     private(set) var stale = false
@@ -148,7 +157,13 @@ struct MacMenuState: Equatable {
 
     /// Whether the Menus button shows: menus, or a note to show (no Accessibility on the Mac).
     var hasMenus: Bool { !menus.isEmpty || note != nil }
-    var top: Top { Top(version: version, app: app, menus: menus, stale: stale, note: note) }
+    var top: Top { Top(version: version, app: app, menus: menus, stale: stale, note: note, shortcuts: shortcutScope) }
+
+    var shortcutScope: ShortcutScope? {
+        guard !stale, !menus.isEmpty, let bundleID, let version, let shortcutContext,
+              !MacMenuShortcuts.keys(for: bundleID).isEmpty else { return nil }
+        return ShortcutScope(bundleID: bundleID, context: shortcutContext, version: version)
+    }
 
     private struct Waiting: Equatable {
         let id: String
@@ -157,6 +172,7 @@ struct MacMenuState: Equatable {
         let token: Int
         var keys: [Int]
         let sentAt: Double
+        let shortcutContext: UUID?
     }
     /// The fetches sent and not answered yet, oldest first.
     private var waiting: [Waiting] = []
@@ -186,14 +202,19 @@ struct MacMenuState: Equatable {
             let before = top
             version = v
             app = Self.clean(m.app, limit: SafeText.labelLimit)
+            bundleID = m.bundleID
+            shortcutContext = m.shortcutContext
             stale = m.stale == true
             note = Self.clean(m.note, limit: Self.noteLimit)
             if stale, note == nil { note = "\(app ?? "The app") isn’t responding." }
             menus = Self.topRows(items, version: v)
             // Rule 2: what was asked of another tree is answered here.
             var done: [Done] = []
+            let currentShortcutContext = shortcutScope?.context
             waiting.removeAll { w in
-                guard w.version != version else { return false }
+                guard w.version != version || (w.shortcutContext != nil && w.shortcutContext != currentShortcutContext) else {
+                    return false
+                }
                 done += w.keys.map { Done(key: $0, content: .message(Self.changedNote)) }
                 return true
             }
@@ -225,18 +246,23 @@ struct MacMenuState: Equatable {
 
     /// A menu opened: the row's id and title, in the version the row came from. The kind 27 to
     /// send, a completion that joins one waiting, or what it gets at once (rules 1, 3, 5 and 7).
-    mutating func fetch(_ id: String, title: String, version asked: Int?, key: Int, token: Int, now: Double) -> Fetch {
+    mutating func fetch(_ id: String, title: String, version asked: Int?, key: Int, token: Int, now: Double,
+                        shortcut: ShortcutScope? = nil) -> Fetch {
         guard let current = version else { return .settled(.message(Self.notConnected)) }
         guard asked == current else { return .settled(.message(Self.changedNote)) }
+        guard shortcut == nil || shortcut == shortcutScope else { return .settled(.message(Self.changedNote)) }
         if stale {
             return .settled(.sections(Self.sections([], stale: true, note: note, more: 0, version: current), more: 0))
         }
-        if let i = waiting.firstIndex(where: { $0.id == id && $0.title == title && $0.version == current }) {
+        if let i = waiting.firstIndex(where: {
+            $0.id == id && $0.title == title && $0.version == current && $0.shortcutContext == shortcut?.context
+        }) {
             waiting[i].keys.append(key)
             return .joined
         }
-        waiting.append(Waiting(id: id, title: title, version: current, token: token, keys: [key], sentAt: now))
-        return .send(FetchMenu(version: current, id: id, title: title, token: token))
+        waiting.append(Waiting(id: id, title: title, version: current, token: token, keys: [key], sentAt: now,
+                               shortcutContext: shortcut?.context))
+        return .send(FetchMenu(version: current, id: id, title: title, token: token, shortcutContext: shortcut?.context))
     }
 
     /// Rule 11: the id a menu of the top level built as `builtID` under `title` asks for now: its
@@ -251,12 +277,19 @@ struct MacMenuState: Equatable {
     /// A row chosen: the kind 25 to send, carrying the version the row came from, or a refusal
     /// made here (stale). Nil for a row that cannot be chosen (disabled, not an item, before a top
     /// level): nothing happens.
-    mutating func press(_ row: Row, token: Int) -> Press? {
+    mutating func press(_ row: Row, token: Int, shortcut: ShortcutScope? = nil) -> Press? {
         guard version != nil, row.kind == .item, row.enabled, let id = row.id, let v = row.version else { return nil }
+        if let shortcut {
+            guard shortcut == shortcutScope, v == shortcut.version, let key = row.key,
+                  MacMenuShortcuts.keys(for: shortcut.bundleID).contains(key.uppercased()) else {
+                return .refused(Refusal(title: row.title, id: id, note: Self.changedNote, byMac: false))
+            }
+        }
         if stale { return .refused(Refusal(title: row.title, id: id, note: note ?? Self.changedNote, byMac: false)) }
         choices.append(Choice(token: token, id: id, title: row.title))
         if choices.count > Self.maxChoices { choices.removeFirst(choices.count - Self.maxChoices) }
-        return .send(PressMenuItem(version: v, id: id, title: row.title, token: token))
+        return .send(PressMenuItem(version: v, id: id, title: row.title, token: token,
+                                   shortcutContext: shortcut?.context, shortcutKey: shortcut == nil ? nil : row.key))
     }
 
     /// Rule 6: every fetch that has waited `timeout` seconds or more.
@@ -290,6 +323,16 @@ struct MacMenuState: Equatable {
     }
 
     // MARK: Rows
+
+    /// Resolve only unambiguous leaf commands and keep the Mac's titles and enabled flags.
+    static func shortcutRows(in rows: [Row], scope: ShortcutScope) -> [Row] {
+        MacMenuShortcuts.keys(for: scope.bundleID).compactMap { key in
+            let matches = rows.filter {
+                $0.kind == .item && $0.id != nil && $0.version == scope.version && $0.key?.uppercased() == key
+            }
+            return matches.count == 1 ? matches.first : nil
+        }
+    }
 
     /// A menu's items as rows in sections (rule 10), every row disabled when `stale`, each carrying
     /// `version`.

@@ -37,6 +37,8 @@ public struct MacMenu: Codable, Hashable, Sendable {
     /// "Code", "com.microsoft.VSCode": the app, in a top level only.
     public var app: String?
     public var bundleID: String?
+    /// A host-issued identity for shortcuts on the current captured app and window. Top level only.
+    public var shortcutContext: UUID?
     /// The top level in the Mac's order, the Apple menu left out: each a submenu whose items come
     /// with kind 27. Empty when there are no menus (nothing streams, Sill's own app, no menu bar,
     /// no Accessibility: `note` says which when the device should show it).
@@ -58,10 +60,23 @@ public struct MacMenu: Codable, Hashable, Sendable {
 
     public init(version: Int? = nil, app: String? = nil, bundleID: String? = nil, menus: [MacMenuItem]? = nil,
                 answering: Int? = nil, menu: String? = nil, items: [MacMenuItem]? = nil, more: Int? = nil,
-                pressed: Bool? = nil, stale: Bool? = nil, note: String? = nil) {
+                pressed: Bool? = nil, stale: Bool? = nil, note: String? = nil, shortcutContext: UUID? = nil) {
         self.version = version; self.app = app; self.bundleID = bundleID; self.menus = menus
         self.answering = answering; self.menu = menu; self.items = items; self.more = more
         self.pressed = pressed; self.stale = stale; self.note = note
+        self.shortcutContext = shortcutContext
+    }
+}
+
+/// Commands offered in the phone's Shortcuts menu, in display order per app. The shortcut
+/// identifies a candidate in the Mac's menu. Its title and availability come from that menu.
+public enum MacMenuShortcuts {
+    public static func keys(for bundleID: String?) -> [String] {
+        switch bundleID {
+        case "com.apple.TextEdit": ["⌘Z", "⌘A", "⌘S"]
+        case "com.apple.finder": ["⇧⌘N", "⌘I", "⌘J"]
+        default: []
+        }
     }
 }
 
@@ -102,9 +117,13 @@ public struct FetchMenu: Codable, Hashable, Sendable {
     /// logged. Ignored without an id.
     public var title: String?
     public var token: Int?
+    /// When finding shortcuts, fetch only for the window that supplied this context.
+    public var shortcutContext: UUID?
 
-    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil) {
+    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil,
+                shortcutContext: UUID? = nil) {
         self.version = version; self.id = id; self.title = title; self.token = token
+        self.shortcutContext = shortcutContext
     }
 }
 
@@ -117,8 +136,13 @@ public struct PressMenuItem: Codable, Hashable, Sendable {
     /// never without one. Never logged: the host's lines give its own titles.
     public var title: String?
     public var token: Int?
+    public var shortcutContext: UUID?
+    /// The advertised shortcut, checked again with the title immediately before pressing.
+    public var shortcutKey: String?
 
-    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil) {
+    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil,
+                shortcutContext: UUID? = nil, shortcutKey: String? = nil) {
         self.version = version; self.id = id; self.title = title; self.token = token
+        self.shortcutContext = shortcutContext; self.shortcutKey = shortcutKey
     }
 }

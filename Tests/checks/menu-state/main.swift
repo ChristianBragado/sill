@@ -334,6 +334,59 @@ do {
     check(neg.done.first?.content == .sections([[Row.note("No items")]], more: 0), "a negative more counts as none")
 }
 
+// MARK: Named shortcuts
+
+do {
+    let textEdit = "com.apple.TextEdit"
+    let finder = "com.apple.finder"
+    let context = UUID()
+    let windowChange = UUID()
+    let topMenus = [MacMenuItem(id: "2", title: "Ablage", submenu: true)]
+    func appMenus(_ bundleID: String, context: UUID? = nil) -> MacMenu {
+        MacMenu(version: 3, app: "Mac app", bundleID: bundleID, menus: topMenus, shortcutContext: context)
+    }
+    var state = S()
+    _ = state.receive(appMenus(textEdit), now: 0)
+    check(state.shortcutScope == nil && state.hasMenus, "an old host still shows its normal menus")
+    _ = state.receive(appMenus("example.OtherApp", context: context), now: 0)
+    check(state.shortcutScope == nil, "a similarly named menu in another app cannot supply shortcuts")
+    _ = state.receive(appMenus(textEdit, context: context), now: 0)
+    let scope = state.shortcutScope!
+    let undo = Row(kind: .item, id: "2.1", title: "Texteingabe widerrufen", key: "⌘z", version: 3)
+    let select = Row(kind: .item, id: "2.2", title: "Alles auswählen", key: "⌘A", version: 3)
+    let save = Row(kind: .item, id: "2.3", title: "Sichern", key: "⌘S", enabled: false, version: 3)
+    var duplicate = select
+    duplicate.id = "3.4"
+    var older = undo
+    older.version = 2
+    check(S.shortcutRows(in: [save, select, duplicate, undo, older], scope: scope) == [undo, save],
+          "shortcuts use the app's order and preserve localized title, case, and disabled state; duplicates are omitted")
+    check(state.press(save, token: 3, shortcut: scope) == nil, "a disabled shortcut cannot send a press")
+    check(state.press(undo, token: 4, shortcut: scope) ==
+          .send(PressMenuItem(version: 3, id: "2.1", title: undo.title, token: 4, shortcutContext: context, shortcutKey: "⌘z")),
+          "a shortcut carries its app-window context and the exact advertised key")
+    check(state.fetch("2", title: "Ablage", version: 3, key: 5, token: 5, now: 1) ==
+          .send(FetchMenu(version: 3, id: "2", title: "Ablage", token: 5)), "a regular menu fetch keeps its original wire shape")
+    check(state.fetch("2", title: "Ablage", version: 3, key: 6, token: 6, now: 1, shortcut: scope) ==
+          .send(FetchMenu(version: 3, id: "2", title: "Ablage", token: 6, shortcutContext: context)),
+          "a shortcut fetch never joins an unscoped menu fetch")
+    let changedWindow = state.receive(appMenus(textEdit, context: windowChange), now: 1)
+    check(changedWindow.topChanged && keys(changedWindow.done) == [6] && state.waitingKeys == [5],
+          "the second window of the same app settles only the old window's shortcut fetch")
+    if case .refused? = state.press(undo, token: 7, shortcut: scope) {
+        check(true, "an open shortcut refuses a press in the second window of the same app")
+    } else {
+        check(false, "an open shortcut refuses a press in the second window of the same app")
+    }
+    _ = state.receive(appMenus(finder, context: UUID()), now: 1)
+    let finderRows = [Row(kind: .item, id: "2.1", title: "Neuer Ordner", key: "⇧⌘N", version: 3), undo]
+    check(S.shortcutRows(in: finderRows, scope: state.shortcutScope!) == Array(finderRows.prefix(1)),
+          "Finder resolves its own command set")
+    _ = state.reset()
+    check(state.shortcutScope == nil && state.press(undo, token: 8, shortcut: scope) == nil,
+          "a disconnected menu cannot use the old window context")
+}
+
 // MARK: A random model of sessions
 
 /// A small deterministic generator (splitmix64).

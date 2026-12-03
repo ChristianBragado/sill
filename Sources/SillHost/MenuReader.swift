@@ -216,7 +216,13 @@ final class MenuReader: @unchecked Sendable {
     /// one part is one of the bar's menus: never pressed (the mirror refuses it first). An AppKit app
     /// answers AXPress before it runs the action (the fixture: 2–3 ms); one that answers only after
     /// holds this queue until the timeout, which counts as pressed.
-    func press(pid: pid_t, element: AXUIElement?, path: MenuPath, shownTitle: String?, ancestors: [String]?) -> Pressed {
+    struct Shortcut: Sendable {
+        let key: String
+        let isFocused: @Sendable () -> Bool
+    }
+
+    func press(pid: pid_t, element: AXUIElement?, path: MenuPath, shownTitle: String?, ancestors: [String]?,
+               shortcut: Shortcut? = nil) -> Pressed {
         dispatchPrecondition(condition: .onQueue(queue))
         guard AXIsProcessTrusted() else { return Pressed(outcome: .refused(.notTrusted), foundTitle: nil) }
         guard path.indexes.count >= 2 else { return Pressed(outcome: .refused(.changed), foundTitle: nil) }
@@ -225,7 +231,7 @@ final class MenuReader: @unchecked Sendable {
         var now: ItemNow? = nil
         var found: String? = nil
         if let element {
-            switch itemNow(element, pid: pid) {
+            switch itemNow(element, pid: pid, readKey: shortcut != nil) {
             case .success(let n): target = element; elementValid = true; now = n
             case .failure(.failed): break                           // no longer answering (rebuilt): found again below
             case .failure(let f): return Pressed(outcome: .refused(Self.refusal(f)), foundTitle: nil)
@@ -235,7 +241,7 @@ final class MenuReader: @unchecked Sendable {
             guard let ancestors else { return Pressed(outcome: .refused(.changed), foundTitle: nil) }
             switch walk(pid: pid, to: path, ancestors: ancestors) {
             case .success(let e):
-                switch itemNow(e, pid: pid) {
+                switch itemNow(e, pid: pid, readKey: shortcut != nil) {
                 case .success(let n): target = e; now = n; found = n.title
                 case .failure(.failed): break
                 case .failure(let f): return Pressed(outcome: .refused(Self.refusal(f)), foundTitle: nil)
@@ -251,6 +257,11 @@ final class MenuReader: @unchecked Sendable {
             return Pressed(outcome: .refused(why), foundTitle: found)
         case .press, .pressFound:
             guard let target else { return Pressed(outcome: .refused(.changed), foundTitle: found) }
+            if let shortcut {
+                guard now?.key == shortcut.key, shortcut.isFocused() else {
+                    return Pressed(outcome: .refused(.changed), foundTitle: found)
+                }
+            }
             let started = CFAbsoluteTimeGetCurrent()
             let e = AXUIElementPerformAction(target, kAXPressAction as CFString)
             if e == .success { return Pressed(outcome: .pressed, foundTitle: found) }
@@ -267,15 +278,20 @@ final class MenuReader: @unchecked Sendable {
         let title: String
         let enabled: Bool?
         let children: [AXUIElement]
+        let key: String?
     }
 
     /// [AXTitle, AXDescription, AXEnabled, AXChildren] of one item, in one call. Fresh within a
     /// second: the read validates the item's menu.
-    private func itemNow(_ element: AXUIElement, pid: pid_t) -> Result<ItemNow, Failure> {
-        switch values(of: element, [kAXTitleAttribute, kAXDescriptionAttribute, kAXEnabledAttribute, kAXChildrenAttribute], pid: pid) {
+    private func itemNow(_ element: AXUIElement, pid: pid_t, readKey: Bool = false) -> Result<ItemNow, Failure> {
+        var attributes = [kAXTitleAttribute, kAXDescriptionAttribute, kAXEnabledAttribute, kAXChildrenAttribute]
+        if readKey { attributes += ["AXMenuItemCmdChar", "AXMenuItemCmdModifiers", "AXMenuItemCmdVirtualKey", "AXMenuItemCmdGlyph"] }
+        switch values(of: element, attributes, pid: pid) {
         case .success(let v):
+            let key = readKey ? MenuFormat.shortcut(char: v[4] as? String, modifiers: (v[5] as? NSNumber)?.intValue,
+                                                    virtualKey: (v[6] as? NSNumber)?.intValue, glyph: (v[7] as? NSNumber)?.intValue) : nil
             return .success(ItemNow(title: MenuFormat.displayTitle(title: v[0] as? String, description: v[1] as? String),
-                                    enabled: v[2] as? Bool, children: (v[3] as? [AXUIElement]) ?? []))
+                                    enabled: v[2] as? Bool, children: (v[3] as? [AXUIElement]) ?? [], key: key))
         case .failure(let f):
             return .failure(f)
         }

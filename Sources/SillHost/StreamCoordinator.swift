@@ -545,6 +545,11 @@ package final class StreamCoordinator {
         injector.repeatLanding = { [weak self] in self?.keyRepeatLanding() ?? .nowhere }
         menus.prepare = { [weak self] in await self?.focusForMenus() ?? true }
         menus.currentTarget = { [weak self] in self?.menuTarget() }
+        menus.canUseShortcuts = { [weak self] in
+            guard let self else { return false }
+            return !self.switching && !self.shuttingDown
+        }
+        menus.shortcutIsFocused = { DesktopFitWindows.isFocused(pid: $0, window: $1) }
         menus.onSubscribersChanged = { [weak self] any in self?.watchFrontmostApp(any) }
         catalog.onPolled = { [weak self] in self?.catalogPolled() }
         // The sound's messages go straight from its queue to the network queue; its status to the Mac's.
@@ -3205,7 +3210,15 @@ package final class StreamCoordinator {
             return Self.menuTarget(pid: pid)
         }
         guard let pid = Self.activePID(trustAppKit: appKitLoop), pid != WindowCatalog.ownPID else { return nil }
-        return Self.menuTarget(pid: pid)
+        var target = Self.menuTarget(pid: pid)
+        if !switching, !MacMenuShortcuts.keys(for: target.bundleID).isEmpty,
+           let display = desktopStreamDisplay, CGDisplayIsActive(display) != 0,
+           let window = DesktopFitWindows.exactFocusedWindowID(pid: pid),
+           let row = desktopStage.windows.visibleRow(window, pid: pid),
+           desktopShowsCatalogWindow(row, on: display) {
+            target.desktopShortcut = .init(window: window, display: display)
+        }
+        return target
     }
 
     /// One name for an app whichever source names it (the window list's and AppKit's can differ).

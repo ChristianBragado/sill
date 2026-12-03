@@ -40,6 +40,15 @@ enum MacMenuElements {
         if !barIdentifiers, let note = state.note {
             out.append(UIMenu(title: "", options: .displayInline, children: [noteAction(note)]))
         }
+        if !barIdentifiers, let shortcut = state.shortcutScope {
+            out.append(UIMenu(title: "Shortcuts", options: .displayInline, children: [UIDeferredMenuElement.uncached { [weak client] completion in
+                guard let client else { completion([noteAction(MacMenuState.notConnected)]); return }
+                client.fetchMenuShortcuts(for: shortcut) { [weak client] rows in
+                    guard let client, !rows.isEmpty else { completion([noteAction("Shortcuts unavailable")]); return }
+                    completion(rows.map { element($0, client: client, shortcut: shortcut) })
+                }
+            }]))
+        }
         for row in state.menus {
             guard let id = row.id else { continue }
             if !barIdentifiers, state.stale || !row.enabled {
@@ -106,7 +115,8 @@ enum MacMenuElements {
         return UIAction(title: text, attributes: .disabled) { _ in }
     }
 
-    private static func element(_ row: MacMenuState.Row, client: StreamClient) -> UIMenuElement {
+    private static func element(_ row: MacMenuState.Row, client: StreamClient,
+                                shortcut: MacMenuState.ShortcutScope? = nil) -> UIMenuElement {
         switch row.kind {
         case .note:
             return noteAction(row.title)
@@ -118,7 +128,7 @@ enum MacMenuElements {
             case .mixed: state = .mixed
             }
             return UIAction(title: row.title, subtitle: row.key, attributes: row.enabled ? [] : .disabled,
-                            state: state) { [weak client] _ in client?.pressMenuItem(row) }
+                            state: state) { [weak client] _ in client?.pressMenuItem(row, shortcut: shortcut) }
         case .submenu:
             guard row.enabled, row.id != nil else { return UIAction(title: row.title, attributes: .disabled) { _ in } }
             return UIMenu(title: row.title, children: [deferred(for: row, topLevelVersion: nil, client: client)])
