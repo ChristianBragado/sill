@@ -2470,6 +2470,7 @@ struct TextScaleControl: View {
     var available = true
     /// What VoiceOver hears while Aa cannot be used (the off-console view's own, else `TextScale.unavailableHint`).
     var unavailableHint = TextScale.unavailableHint
+    var usesMacTextLabel = false
 
     var steps: [Double] { TextScale.detents(offered: offered) }
     /// Padding either side of the visible ruler; two detents show each side of the thumb.
@@ -2490,19 +2491,17 @@ struct TextScaleControl: View {
 
     var body: some View {
         VStack(spacing: iconBox == nil ? 2 : iconSpacing) {
-            if let iconBox {
-                Text("Aa")
-                    .font(.system(size: height >= 60 ? 19 : 17, weight: .semibold))
-                    .foregroundStyle(Palette.text)
-                    .frame(height: iconBox)
-            } else {
-                Text("Aa")
-                    .font(.system(size: height >= 60 ? 19 : 17, weight: .semibold))
-                    .foregroundStyle(Palette.text)
+            Group {
+                if usesMacTextLabel { Image(systemName: "macwindow") } else { Text("Aa") }
             }
-            Text(TextScale.title(at: position))
+            .font(.system(size: height >= 60 ? 19 : 17, weight: .semibold))
+            .foregroundStyle(Palette.text)
+            .frame(height: iconBox)
+            Text(usesMacTextLabel ? "Mac text" : TextScale.title(at: position))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Palette.barLabel)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .opacity(available ? 1 : Self.unavailableOpacity)     // dimmed: Aa sizes a window, and none streams
         .frame(width: width, height: height)
@@ -2554,7 +2553,7 @@ struct TextScaleControl: View {
         )
         .onDisappear { open = false }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Text size")
+        .accessibilityLabel(usesMacTextLabel ? "Mac text size" : "Text size")
         .accessibilityValue(TextScale.spoken(at: position))
         .accessibilityHint(available ? "" : unavailableHint)
         // Always adjustable, so Aa stays one view and one accessibility element when a window starts or

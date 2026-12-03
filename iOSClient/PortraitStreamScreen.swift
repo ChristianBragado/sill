@@ -621,7 +621,8 @@ struct PortraitStreamScreen: View {
                                  (menus ? layout.rulerStepBesideMenus : layout.rulerStep),
                              iconBox: PortraitMetrics.phoneIconBox, iconSpacing: metrics.buttonSpacing,
                              offered: client.textScaleOffersOff, available: client.textScaleSelectable,
-                             unavailableHint: client.textScaleUnavailableHint)
+                             unavailableHint: client.textScaleUnavailableHint,
+                             usesMacTextLabel: showsPictureZoom)
                 .tourTarget(.textSize)
 
             barButton(open: keyboardShown, symbol: "keyboard", label: "Keyboard", width: width,
