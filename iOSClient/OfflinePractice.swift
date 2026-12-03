@@ -11,6 +11,7 @@ struct OfflinePractice: View {
     @State private var reading = PracticeReading()
     @StateObject private var zoom = StreamZoomModel()
     @State private var edit = PracticeEdit()
+    @State private var editReseed = 0
     @State private var fileMove = PracticeFileMove()
     @State private var editPointer = CGPoint(x: 0.39, y: 0.53)
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -52,6 +53,7 @@ struct OfflinePractice: View {
                         exercise(lesson, paneHeight: 137)
                             .frame(maxWidth: .infinity)
                         keyboard(for: lesson)
+                            .frame(height: 184)
                             .frame(maxWidth: .infinity)
                     }
                 } else {
@@ -62,6 +64,7 @@ struct OfflinePractice: View {
                         .accessibilityIdentifier("practice-continue")
                 } else if lesson != .read && !twoColumns {
                     keyboard(for: lesson)
+                        .frame(height: 250)
                 }
             } else {
                 recap
@@ -123,14 +126,29 @@ struct OfflinePractice: View {
                 ReadPracticeScene(model: reading, zoom: zoom, height: paneHeight,
                                   onToggle: toggleRead, onAnswer: { reading.answer($0) })
             case .edit:
-                Text(edit.isCorrect
-                     ? "The sentence now says to bring the map."
-                     : "Tap “form” in the note to select it, then type “map”.")
+                Text(edit.instruction)
                     .font(.subheadline)
                     .foregroundStyle(Palette.barLabel)
                     .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2, reservesSpace: true)
                 EditPracticeScene(edit: edit, pointer: editPointer, onSelect: selectEdit)
                     .frame(height: paneHeight)
+                    .overlay(alignment: .topTrailing) {
+                        if edit.canReset {
+                            Button {
+                                edit = PracticeEdit()
+                                editPointer = CGPoint(x: 0.39, y: 0.53)
+                                editReseed += 1
+                            } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color(hex: 0x524839))
+                            .accessibilityLabel("Reset note")
+                        }
+                    }
             case .drag:
                 Text(dragInstruction)
                     .font(.subheadline)
@@ -145,7 +163,7 @@ struct OfflinePractice: View {
 
     private func keyboard(for lesson: PracticeLesson) -> some View {
         PracticeKeyboardView(anchor: lesson == .edit ? editPointer : fileMove.pointer,
-                             reseed: lesson == .edit ? 0 : fileMove.reseed) { event in
+                             reseed: lesson == .edit ? editReseed : fileMove.reseed) { event in
             guard outcomes[lesson] == nil else { return }
             switch lesson {
             case .edit:
@@ -163,7 +181,6 @@ struct OfflinePractice: View {
             }
         }
         .id(lesson)
-        .frame(height: 184)
     }
 
     private var dragInstruction: String {
@@ -480,15 +497,17 @@ private struct EditPracticeScene: View {
                 .foregroundStyle(Color(hex: 0x28241D))
                 .padding(.leading, size.width * Self.leading)
                 .offset(y: size.height * 0.55 - 13)
-                if edit.selection.isEmpty {
+                if edit.selection.isEmpty && !edit.isCorrect {
                     Rectangle()
                         .fill(Color(hex: 0x315DC0))
                         .frame(width: 1.5, height: 23)
                         .position(x: size.width * Self.leading + cell * CGFloat(edit.selection.lowerBound - start),
                                   y: size.height * 0.55)
                 }
-                PracticePointer()
-                    .position(x: pointer.x * size.width, y: pointer.y * size.height)
+                if !edit.isCorrect {
+                    PracticePointer()
+                        .position(x: pointer.x * size.width, y: pointer.y * size.height)
+                }
             }
             .clipShape(.rect(cornerRadius: 14))
             .contentShape(Rectangle())
@@ -534,7 +553,7 @@ private struct FilePracticeScene: View {
                 }
                 tile(in: PracticeFileMove.destination, size: size, active: fileMove.hoveringDestination) {
                     VStack(spacing: 2) {
-                        Image(systemName: fileMove.movedFile ? "folder.badge.checkmark" : "folder.fill")
+                        Image(systemName: "folder.fill")
                             .font(.system(size: 22, weight: .semibold))
                             .foregroundStyle(Color(hex: 0x8BBEF2))
                         Text(fileMove.movedFile ? "Trips · 1 file" : "Trips")

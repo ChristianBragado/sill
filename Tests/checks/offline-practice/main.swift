@@ -15,12 +15,13 @@ precondition(reading.step == .overview && !reading.wrongAnswer)
 precondition(reading.zoomChanged(isZoomed: false))
 
 var edit = PracticeEdit()
+precondition(!edit.canReset && edit.instruction.contains("select"))
 edit.selectWord(at: 11)
-precondition(edit.selection == PracticeEdit.typo)
+precondition(edit.selection == PracticeEdit.typo && edit.instruction.contains("Type"))
 edit.apply(.text("map"))
 precondition(edit.isCorrect)
 edit.apply(.key(hidUsage: 0x2A, down: true, modifiers: 0))
-precondition(!edit.isCorrect)
+precondition(!edit.isCorrect && edit.canReset && !edit.instruction.contains("form"))
 
 edit = PracticeEdit()
 for _ in "form" { edit.apply(.key(hidUsage: 0x2A, down: true, modifiers: 0)) }

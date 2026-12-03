@@ -53,6 +53,14 @@ struct PracticeEdit {
     private(set) var highlight: Range<Int>? = typo
 
     var isCorrect: Bool { text.elementsEqual(Self.target) }
+    var canReset: Bool { !isCorrect && !text.elementsEqual(Self.original) }
+
+    var instruction: String {
+        if isCorrect { return "The sentence now says to bring the map." }
+        if canReset { return "Make the note say “Bring the map to the pier.”" }
+        if selection == Self.typo { return "Type “map” on the keyboard." }
+        return "Tap “form” in the note to select it."
+    }
 
     mutating func selectWord(at index: Int) {
         let caret = min(max(0, index), text.count)
