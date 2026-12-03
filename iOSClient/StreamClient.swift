@@ -431,6 +431,7 @@ final class StreamClient: ObservableObject {
     /// reconnect made it: the tour's decision and the device's auto-lock hold both carry the session
     /// before it then, and start afresh for a session the person started. Main thread.
     func sessionConnected(reconnected: Bool) {
+        wantsDesktopFit = reconnect?.desktopFit?.applies(automatic: reconnected, pairedMacKey: pairedDesktopFitKey) == true
         startTourSession(reconnected: reconnected)
         personSessionAt = DeviceIdlePolicy.sessionStart(previous: personSessionAt, reconnected: reconnected,
                                                         now: ProcessInfo.processInfo.systemUptime)
@@ -450,7 +451,7 @@ final class StreamClient: ObservableObject {
     /// The last Viewport this session sent, so the local-cursor flag can be re-sent without
     /// re-measuring; nil once the session ends (`forgetViewport`). Main thread.
     var lastViewport: Viewport?
-    /// Chosen for this session. A new connection starts on the Mac's ordinary Desktop.
+    /// A new session starts on the ordinary Desktop. An automatic reconnect can resume the choice.
     @Published private(set) var wantsDesktopFit = false
 
     func setDesktopFit(_ enabled: Bool) {
@@ -887,6 +888,7 @@ final class StreamClient: ObservableObject {
         /// False after goodbye `remoteOff` or `internetOff`: the rows only.
         var remoteAllowed: Bool
         var rememberedDirect: Bool
+        var desktopFit: DesktopFitResume?
         var remoteFailures = 0
         var nextRemoteAt = 0.0
         /// The session ended with goodbye `quit`: a row listed since before `lostAt` is the Mac's

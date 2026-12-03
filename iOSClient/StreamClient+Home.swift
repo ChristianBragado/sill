@@ -1033,6 +1033,7 @@ extension StreamClient {
     /// interface first, as a tap dials it), or at the address (DEBUG `-SillConnect`); no session
     /// within 10 s leaves the Mac as a saved row.
     private func sessionAfterHomePairing(_ macID: String, target: HomeDialer.Target) {
+        reconnect = nil // Pairing starts a new session, including when the Mac was saved before.
         guard let pin = savedMac(macID)?.fingerprintData else { return }
         let name = displayName(macID)
         if let id = target.row, let row = macs.first(where: { $0.id == id }), row.endpoint != nil {

@@ -5,7 +5,7 @@ This development branch adds a fitted whole desktop to [Sill v0.6.2](https://git
 1. Allow Screen Recording and Accessibility for Sill Duo on the Mac. Turn on Remote Access for a Tailscale connection and leave pairing required. If you also run stock Sill, select a different Remote Access port for the fork.
 2. Pair the phone with this host using its code. For a cellular session, enter the Mac’s Tailscale address and the fork’s port under **Add a Mac**.
 3. In the connected phone’s **Settings**, turn on **Fit desktop to Duo**. This opens Desktop and fits ordinary windows on the MacBook’s current Space to the phone’s video area. The host tries a supported Retina mode with matching proportions. Toggle fit off to return to the Mac’s existing desktop.
-4. Disconnect to restore your windows. If the host stops unexpectedly, reopen Sill Duo on the unlocked Mac so it can finish restoring them. The recovery journal stays local to the Mac.
+4. Disconnect to restore your windows. After a network loss, the Mac restores the windows while the phone is offline. If the phone reconnects automatically to the same paired Mac, it requests a fit for its current screen. A connection you start yourself begins with Fit off. If the host stops unexpectedly, reopen Sill Duo on the unlocked Mac so it can finish restoring them. The recovery journal stays local to the Mac.
 
 ## Upstream Sill
 

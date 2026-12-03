@@ -65,3 +65,14 @@ precondition(firstFit.failureAction(current: retry, requested: firstRequest) == 
 precondition(firstFit.failureAction(current: nil, requested: nil) == .ignore)
 precondition(nextFit.failureAction(current: nextFit, requested: nextRequest) == .report)
 print("Passed in-flight resize, stale failure, replacement ownership and current failure checks.")
+
+let macA = Data(repeating: 1, count: 32), macB = Data(repeating: 2, count: 32)
+let resume = DesktopFitResume(requested: true, lostConnection: true, pairedMacKey: macA)
+precondition(resume?.applies(automatic: true, pairedMacKey: macA) == true)
+precondition(resume?.applies(automatic: false, pairedMacKey: macA) == false) // explicit new session
+precondition(resume?.applies(automatic: true, pairedMacKey: macB) == false) // another Mac or a replaced key
+precondition(resume?.applies(automatic: true, pairedMacKey: nil) == false) // pairing removed or unverified
+precondition(DesktopFitResume(requested: false, lostConnection: true, pairedMacKey: macA) == nil)
+precondition(DesktopFitResume(requested: true, lostConnection: false, pairedMacKey: macA) == nil)
+precondition(DesktopFitResume(requested: true, lostConnection: true, pairedMacKey: nil) == nil)
+print("Passed automatic desktop-fit resume and explicit-session, changed-key and removal resets.")

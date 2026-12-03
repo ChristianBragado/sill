@@ -513,6 +513,7 @@ extension StreamClient {
             guard var r = reconnect, r.macID == macID else { return }
             switch failure {
             case .revoked, .wrongMac, .remoteOff:
+                r.desktopFit = nil
                 r.remoteAllowed = false          // the Mac answered for good; its rows still count
                 status = words
             default:
@@ -531,6 +532,14 @@ extension StreamClient {
             status = words
         }
         discoveryChanged()
+    }
+
+    /// A saved pairing authenticated on this connection. Bonjour names and plain connections cannot identify it.
+    var pairedDesktopFitKey: Data? {
+        guard let session, let id = session.macID, let mac = savedMac(id),
+              mac.revoked != true, mac.newKey != true, let key = mac.fingerprintData else { return nil }
+        if session.route.isRemote { return key } // The winning TLS dial pins the saved Mac.
+        return session.home.map(DiscoveryPolicy.pin) == .key(key) ? key : nil
     }
 
     /// The connection ended (StreamClient.connectionLost). The Mac's own words first: a notice
@@ -588,9 +597,12 @@ extension StreamClient {
             savedMacs = next
             persistSavedMacs()
         }
+        let fit = DesktopFitResume(requested: wantsDesktopFit, lostConnection: connected && goodbye == nil && end == nil,
+                                   pairedMacKey: pairedDesktopFitKey)
         tearDown(status: outcome.text)
         reconnect = outcome.reconnect ? lostReconnect(session: s, saved: saved, name: name, remoteAllowed: outcome.remoteAllowed,
                                                       afterQuit: goodbye?.reason == Goodbye.quit) : nil
+        reconnect?.desktopFit = fit
         updateDiscovery()
         if outcome.reconnect {
             scheduleReconnectRetry()
