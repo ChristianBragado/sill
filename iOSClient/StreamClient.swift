@@ -136,7 +136,7 @@ final class StreamClient: ObservableObject {
     @Published var connected = false {
         didSet {
             guard connected != oldValue else { return }
-            if !connected { onSharedKeyboardInputInvalidated?() }
+            if !connected { invalidateEditingTarget() }
             DeviceIdleTimer.shared.update()          // auto-lock (PR #230)
             PictureInPictureHub.shared.update()      // Picture in Picture's offer (#291)
         }
@@ -263,6 +263,28 @@ final class StreamClient: ObservableObject {
     /// The mounted keyboard uses this to let go of input before a local source change and when
     /// the Mac changes sources or the session ends. Main thread.
     var onSharedKeyboardInputInvalidated: (() -> Void)?
+    /// An input responder belongs to one editing target on one connection.
+    @Published private(set) var editingTargetGeneration = 0
+    var onEditingTargetInvalidated: (() -> Void)?
+    @Published private(set) var activeCompositionDraft: UUID?
+
+    func invalidateEditingTarget() {
+        cancelCompositionDraft()
+        onSharedKeyboardInputInvalidated?()
+        onEditingTargetInvalidated?()
+        editingTargetGeneration += 1
+    }
+
+    var canCompose: Bool {
+        guard case .window = active else { return false }
+        return connected && videoSize != .zero && blockedCompositionSource != active
+            && !macLocked && !lockView && !leavingEditingTarget
+    }
+
+    private var leavingEditingTarget = false
+    /// The previous source stays on screen until the Mac confirms a pick or a launch.
+    private var blockedCompositionSource: StreamSource?
+    private var desktopEditingApp: String?
     @Published var active: StreamSource = .none {
         didSet {
             // The pointer sprite shows nothing while nothing streams.
@@ -272,7 +294,8 @@ final class StreamClient: ObservableObject {
                 renderPointer()
             }
             if active != oldValue {
-                onSharedKeyboardInputInvalidated?()
+                blockedCompositionSource = nil
+                invalidateEditingTarget()
                 DeviceIdleTimer.shared.update()          // auto-lock (PR #230)
                 PictureInPictureHub.shared.update()      // Picture in Picture's offer (#291)
             }
@@ -305,7 +328,9 @@ final class StreamClient: ObservableObject {
         didSet {
             if connectedAt != oldValue {
                 hostFreshDrag = false
-                onSharedKeyboardInputInvalidated?()
+                leavingEditingTarget = false
+                blockedCompositionSource = nil
+                invalidateEditingTarget()
             }
         }
     }
@@ -375,13 +400,9 @@ final class StreamClient: ObservableObject {
     /// Where the sprite's tip goes, a fraction of the video frame, or nil to hide it: the display
     /// view's `setPointer`, set by `StreamView.wirePointer`. Up to 120 times a second. Main thread.
     var onPointerChange: ((CGPoint?) -> Void)?
-    /// Something that may move the Mac's caret is about to go to the Mac: a click or a key going down
-    /// (TextInputRules.movesCaret), whichever view sent it, a pick, a launch, a window's button, a menu
-    /// item or a gesture. Called before it is queued, so what the stream screen's input view sends of a
-    /// composition still in progress goes out first, where the caret still is; the view then forgets what
-    /// it remembers of what was typed (InputOverlayProxy.caretMayHaveMoved, #138). Typed text never calls
-    /// it, a Return or a Tab among it neither: the input view keeps what was typed, and what came before
-    /// the Return final (TextComposition.fence). Set by StreamScreen. Main thread.
+    /// A click or a key down can move the Mac's caret. The input view discards its mark and forgets
+    /// correction ranges before that event is queued. Typed Return and Tab use the composition fence.
+    /// Set by StreamScreen. Main thread.
     var onCaretMayMove: (() -> Void)?
     /// Q1's flip only (`PointerPresence.trackpadLinger`): the one timer that re-renders when the
     /// trackpad's pointer is due to go. Idle while the linger is nil, as it is by default.
@@ -983,7 +1004,7 @@ final class StreamClient: ObservableObject {
     /// while the Mac is locked. Cleared with the session.
     @Published var hostDesktopDisplays: Int?
     @Published var hostDesktopDisplay: Int? {
-        didSet { if active == .desktop && hostDesktopDisplay != oldValue { onSharedKeyboardInputInvalidated?() } }
+        didSet { if active == .desktop && hostDesktopDisplay != oldValue { invalidateEditingTarget() } }
     }
     @Published var hostDesktopDisplayNames: [String]?
     /// This device's own step (kind 47) waits for the Mac's list that shows where it landed, which VoiceOver
@@ -1060,7 +1081,10 @@ final class StreamClient: ObservableObject {
     /// on main (connect, disconnect, loss, a move's hand-over), so it is locked there.
     var connection: NWConnection? {
         get { link.connection }
-        set { link.connection = newValue }
+        set {
+            if let previous = link.connection, previous !== newValue { invalidateEditingTarget() }
+            link.connection = newValue
+        }
     }
     /// Where every message to the Mac goes, in the order sent, also across a move's hand-over from
     /// the direct connection to the network one (SessionLink).
@@ -3538,7 +3562,8 @@ final class StreamClient: ObservableObject {
     /// the ask: its picture is the keyframe kept, 300 ms later.
     func disconnect() {
         guard freshPictureWait == nil else { return }
-        onSharedKeyboardInputInvalidated?()
+        invalidateEditingTarget()
+        leavingEditingTarget = true
         switch freshPictureOnLeaving() {
         case .stored:
             finishDisconnect()
@@ -3899,7 +3924,7 @@ final class StreamClient: ObservableObject {
         noteAction()
         choicesSent += 1
         desktopStepSentFrom = (hostDesktopDisplay, Date())
-        onSharedKeyboardInputInvalidated?()
+        invalidateEditingTarget()
         sendAfterInput(.nextDisplay, Data())
     }
 
@@ -3929,8 +3954,8 @@ final class StreamClient: ObservableObject {
     /// is not the person's doing.
     private func request(_ source: StreamSource, preserveDesktopOnHost host: String? = nil) {
         choicesSent += 1
-        onSharedKeyboardInputInvalidated?()
-        onCaretMayMove?()   // the Mac raises what it picks: its caret is in another window
+        blockedCompositionSource = source == active ? nil : active
+        invalidateEditingTarget()
         let payload = host.map { Wire.encode(SelectSourceRequest(source: source, preserveDesktopOnHost: $0)) }
             ?? Wire.encode(source)
         sendAfterInput(.selectSource, payload)
@@ -3980,7 +4005,7 @@ final class StreamClient: ObservableObject {
     /// The bar's long-press menu: close, minimize or full-screen a window on the Mac.
     func command(_ action: WindowCommand.Action, window id: UInt32) {
         noteAction()
-        onCaretMayMove?()
+        invalidateEditingTarget()
         sendAfterInput(.windowCommand, Wire.encode(WindowCommand(id: id, action: action)))
     }
 
@@ -4024,9 +4049,9 @@ final class StreamClient: ObservableObject {
     /// Ask the host to launch an installed app; the host selects its first window itself.
     func launch(bundleID: String) {
         noteAction()
-        onSharedKeyboardInputInvalidated?()
         choicesSent += 1   // the host picks the launched app's window: a choice, like a pick
-        onCaretMayMove?()
+        blockedCompositionSource = active
+        invalidateEditingTarget()
         sendAfterInput(.launchApp, Wire.encode(LaunchApp(bundleID: bundleID)))
     }
 
@@ -4054,12 +4079,36 @@ final class StreamClient: ObservableObject {
 
     func sendInput(_ event: InputEvent) { sendInput(event, byPerson: true) }
 
-    /// Shared keyboard releases and delayed moves belong to the connection that accepted the hold.
-    /// The host releases its buttons when that connection closes.
-    func sendSharedKeyboardInput(_ event: InputEvent) {
+    /// Releases, delayed moves and keyboard input belong to the connection that accepted the hold.
+    /// The host releases its input when that connection closes.
+    func sendSessionInput(_ event: InputEvent) {
+        guard !leavingEditingTarget else { return }
         if let connection { sendInput(event, byPerson: true, on: connection); return }
         #if DEBUG
         if keyboardCheck != nil { sendInput(event, byPerson: true) }
+        #endif
+    }
+
+    func beginCompositionDraft() -> UUID? {
+        guard canCompose else { return nil }
+        onSharedKeyboardInputInvalidated?()
+        let token = UUID()
+        activeCompositionDraft = token
+        return token
+    }
+
+    func cancelCompositionDraft(_ token: UUID? = nil) {
+        guard let activeCompositionDraft, token == nil || token == activeCompositionDraft else { return }
+        self.activeCompositionDraft = nil
+    }
+
+    func sendCompositionDraft(_ text: String, token: UUID) {
+        guard token == activeCompositionDraft, canCompose, !text.isEmpty else { return }
+        cancelCompositionDraft(token)
+        onCaretMayMove?()
+        sendSessionInput(.text(text))
+        #if DEBUG
+        CompositionProbe.record("draft sent")
         #endif
     }
 
@@ -4076,7 +4125,10 @@ final class StreamClient: ObservableObject {
             PictureInPictureHub.shared.used(self)   // with several windows, the one used last offers it (#291)
         }
         // A click or a key from any view: what the input view remembers of what was typed goes (#138).
-        if TextInputRules.movesCaret(event) { onCaretMayMove?() }
+        if TextInputRules.movesCaret(event) {
+            cancelCompositionDraft()
+            onCaretMayMove?()
+        }
         #if DEBUG
         // The tour takes every touch and the keyboard while it shows, and holds back the pointer's
         // move to a new frame's middle, so nothing should get here then; the one case expected is a
@@ -4153,7 +4205,7 @@ final class StreamClient: ObservableObject {
                                             generation: TrackpadGesture.generation, windowStreams: windowStreams)
         guard plan.send else { return false }
         if plan.desktopFirst { select(.desktop) }
-        onCaretMayMove?()
+        invalidateEditingTarget()
         let payload = Wire.encode(TrackpadGesture(gesture: gesture.rawValue, fingers: fingers))
         queue.async { [weak self] in
             guard let self else { return }
@@ -4176,9 +4228,8 @@ final class StreamClient: ObservableObject {
     }
 
     /// A pick, a launch, a window's button or a menu item, behind the input already on its way
-    /// (`sendInput` hops to `queue`, which is serial): what an input method was still composing, sent
-    /// just before as `onCaretMayMove` let go of it, and anything typed a moment earlier reach the Mac
-    /// before it moves the caret, where the caret was. Sent straight away, it could overtake them.
+    /// (`sendInput` hops to `queue`, which is serial). Earlier input and releases reach the Mac
+    /// before the action moves the caret.
     private func sendAfterInput(_ kind: StreamMessageKind, _ payload: Data) {
         queue.async { [weak self] in self?.send(kind, payload) }
     }
@@ -4525,8 +4576,11 @@ final class StreamClient: ObservableObject {
                 self.desktopStopsChanged(list)
                 // A locked Mac's list has no windows: the drawer and the panel say why, the cover over the
                 // stream too (LockedMac).
-                if self.lockWhy != why { self.lockWhy = why }
-                if self.lockView != view { self.lockView = view }
+                if self.lockWhy != why || self.lockView != view {
+                    self.lockWhy = why
+                    self.lockView = view
+                    self.invalidateEditingTarget()
+                }
                 self.lockShadeChanged(LockedMac.shade(self.lockShade, list: why, view: view))
                 #if DEBUG
                 print("lock: list \(list.locked == true ? "locked" : "unlocked")\(list.offConsole == true ? ", off console" : "")\(view ? ", the off-console view" : ""); cover \(self.lockShade.map { "\($0)" } ?? "none")")
@@ -5132,7 +5186,7 @@ extension StreamClient {
         switch menus.press(row, token: menuToken, shortcut: shortcut) {
         case .send(let request)?:
             menuToken += 1
-            onCaretMayMove?()
+            invalidateEditingTarget()
             sendAfterInput(.pressMenuItem, Wire.encode(request))
             #if DEBUG
             print("menus: chose \(row.title) (\(request.id ?? ""))")
@@ -5148,6 +5202,11 @@ extension StreamClient {
     /// A kind 24 from the Mac, on this connection. Main thread.
     private func receiveMenus(_ m: MacMenu) {
         let (done, topChanged, refusal) = menus.receive(m, now: ProcessInfo.processInfo.systemUptime)
+        if active == .desktop, topChanged, m.menus != nil {
+            let previousApp = desktopEditingApp
+            desktopEditingApp = m.bundleID ?? m.app
+            if previousApp != nil, previousApp != desktopEditingApp { invalidateEditingTarget() }
+        }
         finishMenus(done)
         if topChanged {
             #if DEBUG

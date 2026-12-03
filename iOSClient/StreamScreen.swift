@@ -518,7 +518,11 @@ struct StreamScreen: View {
         }
         .onChange(of: scenePhase) { _, phase in
             // A gesture cut short by a scene change never ends: put the transient UI away.
-            if phase != .active { scaleOpen = false; windowMenu = nil }
+            if phase != .active {
+                scaleOpen = false
+                windowMenu = nil
+                client.invalidateEditingTarget()
+            }
         }
         // One thing open at a time: the Aa ruler and a thumbnail's traffic lights put the Settings
         // panel away. (Opening the panel closes them, the drawer and the keyboard.)
@@ -529,11 +533,11 @@ struct StreamScreen: View {
         .onAppear {
             // Where the software keyboard is, from now on: the laptop pose's key row follows it (#215).
             _ = KeyboardFrameMonitor.shared
-            // A click, a key, a pick, a menu item or a gesture from anywhere on this screen, before it
-            // goes out: the input view sends what is still composed, then forgets what was typed, which
-            // dictation and an input method may revise (#138).
+            // A caret movement ends the old text context. A source or session change also retires
+            // the old input responder, so UIKit's late callbacks stay attached to that responder.
             let proxy = overlay
             client.onCaretMayMove = { [weak proxy] in proxy?.caretMayHaveMoved() }
+            client.onEditingTargetInvalidated = { [weak proxy] in proxy?.editingTargetChanged() }
             // A fresh connection starts on the Desktop (the client asks for it as soon as the host
             // reports nothing streaming), so the drawer stays closed until the user opens it.
             sendViewport()
@@ -549,9 +553,6 @@ struct StreamScreen: View {
             zoom.reset()
             client.clearReadingIntent()
             if source != .none { withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false } }
-            // Another source, whoever picked it: the Mac's caret is in another window (#138). A pick or a
-            // launch from this device has let go of what was typed already, before it went out.
-            overlay.caretMayHaveMoved()
             // The host sizes a window as it selects it, from the last viewport it has; this repeat
             // is for a host that restarted, or a window that was picked from the Mac's side.
             sendViewport()
@@ -1929,7 +1930,7 @@ struct StreamScreen: View {
                 // Same frame as the video, so a touch maps straight onto the streamed frame (through the
                 // zoom, StreamZoom.unzoomedPoint).
                 InputOverlay(videoSize: client.videoSize,
-                             send: { client.sendInput($0) },
+                             send: { client.sendSessionInput($0) },
                              setOwnPointer: { client.setOwnPointer($0, from: $1) },
                              proxy: overlay,
                              isKeyboardShown: $keyboardShown,
@@ -1940,6 +1941,7 @@ struct StreamScreen: View {
                              readZoom: { [zoom] in zoom.zoom },
                              writeZoom: { [zoom] in zoom.set($0) },
                              acceptsPointerInput: !forDeck || (!drawerOpen && !menusOpen))
+                    .id(client.editingTargetGeneration)
             }
             .accessibilityHidden(forDeck && drawerOpen)
             // Full screen's letterbox is black, as a film's; the panel's own grey otherwise.

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // The selected surface stays mounted beneath Apps and Mac Menus.
 enum SharedInputMode: Hashable { case keyboard, trackpad }
@@ -21,6 +22,9 @@ struct SharedInputDeck<Picture: View>: View {
     @ViewBuilder let picture: () -> Picture
 
     @AccessibilityFocusState private var appsFocused: Bool
+    @State private var draftToken: UUID?
+    @State private var draftHasText = false
+    @State private var draftEditor = CompositionDraftEditor()
 
     var body: some View {
         if let band = fold.verticalBand {
@@ -51,7 +55,12 @@ struct SharedInputDeck<Picture: View>: View {
             toolbar
                 .allowsHitTesting(!drawerOpen)
                 .accessibilityHidden(drawerOpen)
-            if mode == .keyboard {
+            if draftToken != nil {
+                draftRow
+                    .allowsHitTesting(acceptsInput)
+                    .accessibilityHidden(!acceptsInput)
+                Spacer(minLength: 0)
+            } else if mode == .keyboard {
                 SharedKeyboardView(client: client, acceptsInput: acceptsInput)
             } else {
                 Trackpad(send: client.sendInput,
@@ -71,6 +80,10 @@ struct SharedInputDeck<Picture: View>: View {
         .onChange(of: drawerOpen) { wasOpen, open in
             if wasOpen && !open && canNavigate { appsFocused = true }
         }
+        .onChange(of: client.activeCompositionDraft) { _, current in
+            if draftToken != current { closeDraft() }
+        }
+        .onDisappear { closeDraft() }
     }
 
     private var toolbar: some View {
@@ -86,17 +99,68 @@ struct SharedInputDeck<Picture: View>: View {
             }
             Spacer(minLength: 0)
             if mode == .keyboard {
-                control("Trackpad", symbol: "rectangle.dashed", accessibilityLabel: "Switch to Trackpad") { choose(.trackpad) }
+                if draftToken == nil && client.canCompose {
+                    control("Compose", symbol: "text.cursor", accessibilityLabel: "Compose text", action: openDraft)
+                        .accessibilityIdentifier("shared-input-compose")
+                }
+                control("Trackpad", symbol: "rectangle.dashed", accessibilityLabel: "Switch to Trackpad") {
+                    closeDraft()
+                    choose(.trackpad)
+                }
             } else {
                 control("Keyboard", symbol: "keyboard", accessibilityLabel: "Switch to Keyboard") { choose(.keyboard) }
             }
-            control("System", symbol: "globe", accessibilityLabel: "System keyboard", action: systemKeyboard)
+            control("System", symbol: "globe", accessibilityLabel: "System keyboard") {
+                closeDraft()
+                systemKeyboard()
+            }
                 .accessibilityHint("Use dictation or your preferred input method.")
-            BarButton(open: false, width: 44, height: 44, radius: 10, accessibilityLabel: "Close input controls", action: close) {
+            BarButton(open: false, width: 44, height: 44, radius: 10, accessibilityLabel: "Close input controls", action: {
+                closeDraft()
+                close()
+            }) {
                 Image(systemName: "chevron.down").font(.body.weight(.semibold))
             }
         }
         .padding(.horizontal, 6)
+    }
+
+    private var draftRow: some View {
+        HStack(spacing: 4) {
+            CompositionDraftField(editor: draftEditor, hasText: $draftHasText)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 10)
+                .background(Palette.panel, in: RoundedRectangle(cornerRadius: 8))
+            Button("Cancel") { closeDraft() }
+                .frame(minWidth: 50, minHeight: 44)
+                .accessibilityIdentifier("shared-compose-cancel")
+            Button("Send", action: sendDraft)
+                .frame(minWidth: 44, minHeight: 44)
+                .disabled(!draftHasText)
+                .accessibilityIdentifier("shared-compose-send")
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private func openDraft() {
+        draftToken = client.beginCompositionDraft()
+    }
+
+    private func sendDraft() {
+        guard let token = draftToken, token == client.activeCompositionDraft,
+              let text = draftEditor.field?.text, !text.isEmpty else { return }
+        draftToken = nil
+        draftHasText = false
+        draftEditor.close(sending: true)
+        client.sendCompositionDraft(text, token: token)
+    }
+
+    private func closeDraft() {
+        guard let token = draftToken else { return }
+        draftToken = nil
+        draftHasText = false
+        draftEditor.close(sending: false)
+        client.cancelCompositionDraft(token)
     }
 
     private func control(_ title: String, symbol: String, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
@@ -109,3 +173,84 @@ struct SharedInputDeck<Picture: View>: View {
         .accessibilityShowsLargeContentViewer { Label(title, systemImage: symbol) }
     }
 }
+
+@MainActor private final class CompositionDraftEditor {
+    weak var field: CompositionDraftField.NativeField?
+
+    func close(sending: Bool) {
+        let field = self.field
+        self.field = nil
+        #if DEBUG
+        if field?.markedTextRange != nil {
+            CompositionProbe.record(sending ? "draft marked text chosen" : "draft marked text discarded")
+        } else if !sending, field?.text?.isEmpty == false {
+            CompositionProbe.record("draft discarded")
+        }
+        #endif
+        field?.text = nil
+        field?.resignFirstResponder()
+    }
+}
+
+private struct CompositionDraftField: UIViewRepresentable {
+    let editor: CompositionDraftEditor
+    @Binding var hasText: Bool
+
+    func makeUIView(context: Context) -> NativeField {
+        let field = NativeField()
+        field.placeholder = "Text to send"
+        field.accessibilityLabel = "Text to send"
+        field.accessibilityIdentifier = "shared-compose-text"
+        field.font = UIFont.preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.textColor = .label
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.addAction(UIAction { [weak editor, weak field] _ in
+            guard let field, editor?.field === field else { return }
+            hasText = field.text?.isEmpty == false
+        }, for: .editingChanged)
+        editor.field = field
+        DispatchQueue.main.async { [weak editor, weak field] in
+            guard let field, editor?.field === field, field.window != nil else { return }
+            field.becomeFirstResponder()
+            #if DEBUG
+            CompositionProbe.seed(field)
+            #endif
+        }
+        return field
+    }
+
+    func updateUIView(_ uiView: NativeField, context: Context) {}
+
+    final class NativeField: UITextField {
+        override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+            let hadMark = markedTextRange != nil
+            super.setMarkedText(markedText, selectedRange: selectedRange)
+            #if DEBUG
+            if !hadMark, markedTextRange != nil { CompositionProbe.record("draft marked text began") }
+            #endif
+            sendActions(for: .editingChanged)
+        }
+    }
+}
+
+#if DEBUG
+enum CompositionProbe {
+    private static var seeded = false
+
+    static func record(_ action: String) {
+        guard UserDefaults.standard.bool(forKey: "SillCompositionProbe") else { return }
+        print("composition probe: \(action)")
+    }
+
+    /// An opt-in mark through the native responder for devices without a composing keyboard.
+    @MainActor static func seed(_ field: UITextField) {
+        guard UserDefaults.standard.bool(forKey: "SillCompositionSeed"), !seeded, field.isFirstResponder else { return }
+        seeded = true
+        let sample = "ni"
+        field.setMarkedText(sample, selectedRange: NSRange(location: sample.utf16.count, length: 0))
+        record(field.markedTextRange == nil ? "seed produced no mark" : "seed produced a native mark")
+    }
+}
+#endif

@@ -44,6 +44,13 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// What iPadOS's text system sees: the composition in progress and what was typed since the Mac's
     /// caret last moved some other way.
     private var composition = TextComposition()
+    private let textInputDocument = UUID()
+    /// A target switch retires this responder before UIKit can deliver its last input callbacks.
+    private var retiredTextInput = false
+    private var textCallbacksEnabled = false
+    private var acceptsTextCallbacks: Bool {
+        !retiredTextInput && textCallbacksEnabled && keyboardProxy?.view === self
+    }
     /// A trim of what was typed waits for the next turn of the main queue (`typed`).
     private var trimQueued = false
     /// The composition in progress, drawn over the picture: the Mac has none of it until it is chosen.
@@ -565,7 +572,14 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { momentum.stop(); releaseForwardedKeys(); commitComposition("left its window"); pencilTouching = false }
+        if window == nil {
+            textCallbacksEnabled = false
+            momentum.stop()
+            forgetTyped()
+            releaseForwardedKeys()
+            consumeLatch()
+            pencilTouching = false
+        }
         // A session's start, a rotation's other layout, a reconnect's new screen: the proxy takes the
         // keyboard for a hardware keyboard (on the next turn, once this view is settled in the window).
         if window != nil { keyboardProxy?.joined(self) } else { keyboardProxy?.left(self) }
@@ -631,7 +645,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// `type TEXT`: the on-screen keyboard's typing, as it hands this view its text (`insertText`): typed
     /// text for the Mac whoever types a hardware keyboard's characters (KeyTyping is for presses only).
     func scriptType(_ text: String) {
-        insertText(text)
+        guard !retiredTextInput else { return }
+        typeText(text)
     }
 
     /// `esc [MODS]`: Esc as its key command reaches this view, only while it takes Esc (it holds the
@@ -818,6 +833,11 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     // Either way the latch is spent afterwards: it is a one-shot, like a sticky key.
 
     func insertText(_ text: String) {
+        guard acceptsTextCallbacks else { return }
+        typeText(text)
+    }
+
+    private func typeText(_ text: String) {
         Self.textinput("insertText \(text.debugDescription)" + (composition.isComposing ? " over the composition" : "")
                        + (composition.retype.isEmpty ? "" : ", after a deletion that left \(composition.retype.debugDescription) before the fence"))
         setOwnPointer(nil, .none)
@@ -842,6 +862,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     }
 
     func deleteBackward() {
+        guard acceptsTextCallbacks else { return }
         Self.textinput("deleteBackward" + (composition.isComposing ? " in the composition" : ""))
         setOwnPointer(nil, .none)
         if !composition.isComposing, !latchedModifiers.isDisjoint(with: .shortcutMakers) {
@@ -892,21 +913,15 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         }
     }
 
-    /// The Mac's caret is about to move some other way than typing (a click, an arrow, a shortcut, a pick,
-    /// from this view or from anywhere else: `InputOverlayProxy.caretMayHaveMoved`, called before what
-    /// moves it goes out): what an input method is still composing goes to the Mac first, as it stands,
-    /// where the caret still is (`TextComposition.forget`), as a tap in a text field keeps a composition;
-    /// then what was typed, which can no longer be revised there, is forgotten, and the text system is
-    /// told. A composition kept on the device across it was lost: the input method, told the document
-    /// changed, dropped it at the next key (Zhuyin in the simulator, 2026-10-20). A Return or a Tab this
-    /// view types is no such move: what was typed is kept, what came before it final
-    /// (`TextComposition.fence`), so dictation's "new line" said mid-utterance loses none of its words.
+    /// The Mac's caret may move. Discard the local mark and invalidate correction ranges.
     func forgetTyped() {
         guard !composition.sent.isEmpty || composition.isComposing else { return }
-        if let marked = composition.marked {
-            Self.textinput("the composition \(marked.debugDescription) goes to the Mac first, as it stands: its caret may move")
-        }
-        Self.textinput("forgot the \(composition.sent.count) characters typed: the Mac's caret may have moved")
+        let callbacksWereEnabled = textCallbacksEnabled
+        textCallbacksEnabled = false
+        defer { textCallbacksEnabled = callbacksWereEnabled }
+        #if DEBUG
+        if composition.isComposing { CompositionProbe.record("system marked text discarded") }
+        #endif
         changeUnasked { $0.forget() }
     }
 
@@ -920,14 +935,12 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         inputDelegate?.selectionDidChange(self)
     }
 
-    /// What an input method or dictation left composed when this view stops being the text system's
-    /// (it resigns, or leaves its window) goes to the Mac as it stands, as a text field on iPadOS keeps
-    /// it: it would otherwise stay over the picture, never sent, and every hardware key after it would
-    /// go to an input method that no longer composes it (`pressesBegan`).
-    private func commitComposition(_ why: String) {
-        guard let marked = composition.marked else { return }
-        Self.textinput("\(why): the composition \(marked.debugDescription) goes to the Mac as it stands")
-        typed(composition.unmark())
+    func retireTextInput() {
+        guard !retiredTextInput else { return }
+        retiredTextInput = true
+        forgetTyped()
+        releaseForwardedKeys()
+        consumeLatch()
     }
 
     private func consumeLatch() {
@@ -955,10 +968,13 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     }
 
     override func becomeFirstResponder() -> Bool {
+        guard !retiredTextInput else { return false }
         // Before UIKit reads `inputView`: what this holding is, asked or (UIKit's own) as the rule says.
         let automatic = askedAutomatic ?? (keyboardProxy?.unpromptedKindIsAutomatic(for: self) ?? false)
         let before = holdsForHardwareKeyboard
         applyInputViews(automatic: automatic)
+        let enabledBefore = textCallbacksEnabled
+        textCallbacksEnabled = true
         let became = super.becomeFirstResponder()
         if became {
             #if DEBUG
@@ -971,18 +987,24 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             KeyboardFrameMonitor.shared.holds(self, true)
             KeyboardFrameMonitor.shared.modeChanged(to: textInputMode?.primaryLanguage)
         } else {
+            textCallbacksEnabled = enabledBefore
             applyInputViews(automatic: before)
         }
         return became
     }
 
     override func resignFirstResponder() -> Bool {
+        let enabledBefore = textCallbacksEnabled
+        textCallbacksEnabled = false
         let resigned = super.resignFirstResponder()
         if resigned {
             releaseForwardedKeys()
-            commitComposition("resigned")
+            forgetTyped()
+            consumeLatch()
             keyboardProxy?.resigned(self)
             KeyboardFrameMonitor.shared.holds(self, false)
+        } else {
+            textCallbacksEnabled = enabledBefore
         }
         return resigned
     }
@@ -1189,6 +1211,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     #endif
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard acceptsTextCallbacks else { return }
         // A hardware key hides this device's pointer, as typing does (`setOwnPointer`).
         if presses.contains(where: { $0.key != nil }) { setOwnPointer(nil, .none) }
         // Who types the characters, as these keys go down (KeyTyping). While an input method composes,
@@ -1267,15 +1290,25 @@ extension InputOverlayView {
     final class Position: UITextPosition {
         let offset: Int
         let generation: Int
-        init(_ offset: Int, _ generation: Int) { self.offset = offset; self.generation = generation }
+        let document: UUID
+        init(_ offset: Int, _ generation: Int, _ document: UUID) {
+            self.offset = offset
+            self.generation = generation
+            self.document = document
+        }
     }
 
     final class Range: UITextRange {
         let range: NSRange
         let generation: Int
-        init(_ range: NSRange, _ generation: Int) { self.range = range; self.generation = generation }
-        override var start: UITextPosition { Position(range.location, generation) }
-        override var end: UITextPosition { Position(range.location + range.length, generation) }
+        let document: UUID
+        init(_ range: NSRange, _ generation: Int, _ document: UUID) {
+            self.range = range
+            self.generation = generation
+            self.document = document
+        }
+        override var start: UITextPosition { Position(range.location, generation, document) }
+        override var end: UITextPosition { Position(range.location + range.length, generation, document) }
         override var isEmpty: Bool { range.length == 0 }
     }
 
@@ -1283,19 +1316,21 @@ extension InputOverlayView {
     /// either end was taken in: an older one than now when it took them before what was typed was
     /// forgotten (`forgetTyped`) or trimmed, which `TextComposition.replace` judges.
     private func offsets(_ range: UITextRange) -> (range: NSRange, generation: Int)? {
-        guard let start = range.start as? Position, let end = range.end as? Position else { return nil }
+        guard let start = range.start as? Position, let end = range.end as? Position,
+              start.document == textInputDocument, end.document == textInputDocument else { return nil }
         let lower = max(min(start.offset, end.offset), 0), upper = max(start.offset, end.offset, 0)
         return (NSRange(location: lower, length: upper - lower), min(start.generation, end.generation))
     }
 
     func text(in range: UITextRange) -> String? {
-        guard let range = offsets(range)?.range else { return nil }
+        guard let (range, generation) = offsets(range), generation == composition.generation else { return nil }
         let length = composition.length
         let lower = min(range.location, length), upper = min(range.location + range.length, length)
         return (composition.document as NSString).substring(with: NSRange(location: lower, length: upper - lower))
     }
 
     func replace(_ range: UITextRange, withText text: String) {
+        guard acceptsTextCallbacks else { return }
         guard let (range, taken) = offsets(range) else { return }
         Self.textinput("replace (\(range.location),\(range.length)) with \(text.debugDescription)"
                        + (composition.refusal(range, with: text, taken: taken).map { ", \($0.rawValue): nothing sent" } ?? ""))
@@ -1304,8 +1339,9 @@ extension InputOverlayView {
     }
 
     var selectedTextRange: UITextRange? {
-        get { Range(composition.selectedRange, composition.generation) }
+        get { Range(composition.selectedRange, composition.generation, textInputDocument) }
         set {
+            guard acceptsTextCallbacks else { return }
             // What the text system selects of what was typed is kept for its next edit, which replaces it
             // (Korean's syllables built again, a backspace's character: TextComposition.selection); a caret
             // moved without a selection stays at the end, as the Mac's caret cannot be moved from here. A
@@ -1328,32 +1364,42 @@ extension InputOverlayView {
         }
     }
 
-    var markedTextRange: UITextRange? { composition.markedRange.map { Range($0, composition.generation) } }
+    var markedTextRange: UITextRange? {
+        composition.markedRange.map { Range($0, composition.generation, textInputDocument) }
+    }
 
     func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        guard acceptsTextCallbacks else { return }
+        #if DEBUG
+        if !composition.isComposing, let markedText, !markedText.isEmpty {
+            CompositionProbe.record("system marked text began")
+        }
+        #endif
         Self.textinput("setMarkedText \(markedText?.debugDescription ?? "nil") (\(selectedRange.location),\(selectedRange.length))")
         setOwnPointer(nil, .none)
         typed(composition.setMarked(markedText, selected: selectedRange))
     }
 
     func unmarkText() {
+        guard acceptsTextCallbacks else { return }
         Self.textinput("unmarkText" + (composition.isComposing ? "" : ", nothing composed"))
         typed(composition.unmark())
     }
 
-    var beginningOfDocument: UITextPosition { Position(0, composition.generation) }
-    var endOfDocument: UITextPosition { Position(composition.length, composition.generation) }
+    var beginningOfDocument: UITextPosition { Position(0, composition.generation, textInputDocument) }
+    var endOfDocument: UITextPosition { Position(composition.length, composition.generation, textInputDocument) }
 
     func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition) -> UITextRange? {
-        guard let from = fromPosition as? Position, let to = toPosition as? Position else { return nil }
+        guard let from = fromPosition as? Position, let to = toPosition as? Position,
+              from.document == textInputDocument, to.document == textInputDocument else { return nil }
         return Range(NSRange(location: min(from.offset, to.offset), length: abs(to.offset - from.offset)),
-                     min(from.generation, to.generation))
+                     min(from.generation, to.generation), textInputDocument)
     }
 
     func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
-        guard let position = position as? Position else { return nil }
+        guard let position = position as? Position, position.document == textInputDocument else { return nil }
         let new = position.offset + offset
-        return (0...composition.length).contains(new) ? Position(new, position.generation) : nil
+        return (0...composition.length).contains(new) ? Position(new, position.generation, textInputDocument) : nil
     }
 
     func position(from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
@@ -1490,10 +1536,14 @@ final class InputOverlayProxy {
     /// Something that may move the Mac's caret is going to the Mac, from anywhere on the stream screen
     /// (StreamClient.onCaretMayMove, before it goes out: the portrait trackpad's clicks, the key row's
     /// keys, a pick, a menu item, a gesture, and the input view's own clicks and keys), or the streamed
-    /// source changed: what an input method is still composing goes to the Mac first, as it stands, and
-    /// the input view forgets what it remembers of what was typed (#138, `forgetTyped`), so a correction
+    /// source changed: the input view forgets what it remembers of what was typed (#138, `forgetTyped`), so a correction
     /// dictation makes later never backspaces where the caret is now.
     func caretMayHaveMoved() { view?.forgetTyped() }
+
+    func editingTargetChanged() {
+        if policy.isOwn { showSystemKeyboardOnJoin = true }
+        view?.retireTextInput()
+    }
 
     // From the view (only the current one counts)
 

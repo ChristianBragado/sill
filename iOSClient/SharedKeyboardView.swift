@@ -473,7 +473,7 @@ final class SharedKeyboardSurface: UIView {
         if let practice {
             practice.send(event)
         } else {
-            currentClient?.sendSharedKeyboardInput(event)
+            currentClient?.sendSessionInput(event)
         }
     }
 

@@ -684,7 +684,7 @@ struct PortraitStreamScreen: View {
             // Scaled and moved by the picture's zoom, inside the clip below.
             ZoomedStreamView(client: client, zoom: zoom)
             InputOverlay(videoSize: client.videoSize,
-                         send: { client.sendInput($0) },
+                         send: { client.sendSessionInput($0) },
                          setOwnPointer: { client.setOwnPointer($0, from: $1) },
                          proxy: overlay,
                          isKeyboardShown: $keyboardShown,
@@ -694,6 +694,7 @@ struct PortraitStreamScreen: View {
                          macRepeatsKeys: { KeyTyping.macRepeats(keyRepeat: client.hostKeyRepeat) },
                          readZoom: { [zoom] in zoom.zoom },
                          writeZoom: { [zoom] in zoom.set($0) })
+                .id(client.editingTargetGeneration)
         }
         // Full screen's letterbox is black, as a film's; the panel's own grey otherwise.
         .background(hidden ? Color.black : Palette.panel)

@@ -7,8 +7,7 @@ import StreamProtocol
 
 // What the stream's input view holds for iPadOS's text system (#138): the text an input method is
 // still composing (Zhuyin's ㄋㄧˇ, Pinyin's nihao, Japanese kana before conversion), kept on the device
-// and sent only once chosen (or, as it stands, when the Mac's caret is about to move or the input view
-// lets go of it), and what was typed since the Mac's caret was last moved by something else, so
+// and sent only once chosen, and what was typed since the Mac's caret was last moved by something else, so
 // dictation and an input method can revise what they put there (a dictated word corrected a moment
 // later: backspaces on the Mac, then the new text; Korean's syllables built again as each letter comes,
 // through a selection: `selection`), all but what went before a Return or a Tab typed, which is final
@@ -48,6 +47,8 @@ struct TextComposition: Equatable {
     private(set) var marked: String?
     /// The selection inside the marked text, relative to its start (UTF-16).
     private(set) var markedSelection = NSRange(location: 0, length: 0)
+    /// A selection covered by marked text changes on the Mac only when the composition is chosen.
+    private var markedReplacement: NSRange?
     /// What the text system selected of what was sent (UTF-16), for its next edit, which replaces it as in
     /// any text field: Korean's input method selects the syllables it is still building, deletes them and
     /// types them again (한ㄱ selected, deleted, then 한 and 그 typed; with the selection ignored, 한글
@@ -92,20 +93,23 @@ struct TextComposition: Equatable {
     /// What a trim keeps, in characters: more than any correction dictation or an input method makes.
     static let keep = 1_000
 
-    /// The document the text system sees: what was sent, then what is being composed.
-    var document: String { sent + (marked ?? "") }
-    var length: Int { sent.utf16.count + (marked?.utf16.count ?? 0) }
+    /// The local document includes the mark in place of any selection it covers.
+    var document: String {
+        guard let marked else { return sent }
+        return markedReplacement.map { sentReplacing($0, with: marked) } ?? (sent + marked)
+    }
+    var length: Int { sent.utf16.count - (markedReplacement?.length ?? 0) + (marked?.utf16.count ?? 0) }
     var isComposing: Bool { marked != nil }
 
     var markedRange: NSRange? {
-        marked.map { NSRange(location: sent.utf16.count, length: $0.utf16.count) }
+        marked.map { NSRange(location: markedReplacement?.location ?? sent.utf16.count, length: $0.utf16.count) }
     }
 
     /// The caret is at the end, or where the input method put it inside the marked text, or what the text
     /// system selected for its next edit.
     var selectedRange: NSRange {
-        guard marked != nil else { return selection ?? NSRange(location: length, length: 0) }
-        return NSRange(location: sent.utf16.count + markedSelection.location, length: markedSelection.length)
+        guard let markedRange else { return selection ?? NSRange(location: length, length: 0) }
+        return NSRange(location: markedRange.location + markedSelection.location, length: markedSelection.length)
     }
 
     /// The text system selects `range` of the document for its next edit: kept, inside what was sent,
@@ -129,7 +133,10 @@ struct TextComposition: Equatable {
     /// while it leaves what is final as it is; right after such a selection's deletion, what it starts
     /// with of what that deletion left in place (`retype`) is not typed again.
     mutating func insert(_ text: String) -> [Output] {
-        if marked == nil, let selection {
+        if marked != nil {
+            return commit(markedReplacement.map { sentReplacing($0, with: text) } ?? (sent + text))
+        }
+        if let selection {
             let new = sentReplacing(selection, with: text)
             guard keepsFinal(new) else { self.selection = nil; return [] }
             return commit(new)
@@ -138,28 +145,27 @@ struct TextComposition: Equatable {
         return commit(sent + rest)
     }
 
-    /// The input method's composition so far (an empty one ends it: nothing is sent). One that starts
-    /// over a selection replaces it, as in a text field: the selected text goes from the Mac first (what
-    /// of it follows the fence, when the selection reaches back across it, nothing held back for the
-    /// composition), and the composition follows what was sent, as every composition does here.
+    /// The input method's composition so far. Its text and any replacement stay local until chosen.
     @discardableResult
     mutating func setMarked(_ text: String?, selected: NSRange) -> [Output] {
-        guard let text, !text.isEmpty else { marked = nil; markedSelection = NSRange(location: 0, length: 0); return [] }
-        var out: [Output] = []
-        if marked == nil, let selection { out = deleteSelection(selection) }
+        guard let text, !text.isEmpty else { clearMark(); return [] }
+        if marked == nil, let selection {
+            let start = max(selection.location, fence)
+            markedReplacement = NSRange(location: start, length: selection.location + selection.length - start)
+            self.selection = nil
+        }
         retype = ""
         marked = text
         let count = text.utf16.count
         let location = min(max(selected.location, 0), count)
         markedSelection = NSRange(location: location, length: min(max(selected.length, 0), count - location))
-        return out
+        return []
     }
 
     /// The composition is accepted as it stands: sent.
     mutating func unmark() -> [Output] {
         guard let marked else { return [] }
-        retype = ""
-        return commit(sent + marked)
+        return insert(marked)
     }
 
     /// Backspace: inside a composition it edits the composition; otherwise it deletes the selection if
@@ -210,20 +216,16 @@ struct TextComposition: Equatable {
         return nil
     }
 
-    /// The Mac's caret is about to move some other way (a click, an arrow, a shortcut, a pick): what is
-    /// being composed goes to the Mac first, as it stands, where the caret still is, as a text field keeps
-    /// a composition when a tap moves its caret; then what was sent is forgotten, nothing of it is final
-    /// any more, and every position the text system holds is stale. Kept on the device across the move,
-    /// the composition was lost: told that the document changed, iPadOS's input method dropped it at the
-    /// next key.
+    /// Discard unchosen text when the Mac's caret may move. Invalidate all old positions.
+    @discardableResult
     mutating func forget() -> [Output] {
-        let out = unmark()
+        clearMark()
         sent = ""
         generation += 1
         selection = nil
         fence = 0
         retype = ""
-        return out
+        return []
     }
 
     /// The tail is past `limit` and nothing is being composed: the input view trims it at its next turn.
@@ -257,7 +259,7 @@ struct TextComposition: Equatable {
         new.utf16.starts(with: sent.utf16.prefix(fence))
     }
 
-    /// A selection deleted (a backspace over it, or a composition starting over it): what of it follows
+    /// A selection deleted by backspace: what of it follows
     /// the fence goes from the Mac; what of it lies before, final, stays, and becomes `retype`.
     private mutating func deleteSelection(_ selection: NSRange) -> [Output] {
         guard selection.location < fence else { return commit(sentReplacing(selection, with: "")) }
@@ -297,8 +299,7 @@ struct TextComposition: Equatable {
     /// fence just after the last one.
     private mutating func commit(_ new: String) -> [Output] {
         selection = nil
-        marked = nil
-        markedSelection = NSRange(location: 0, length: 0)
+        clearMark()
         let from = keepsFinal(new) ? fence : 0
         let units = Array(sent.utf16), newUnits = Array(new.utf16)
         let old = Array(String(utf16CodeUnits: Array(units[from...]), count: units.count - from))
@@ -314,6 +315,12 @@ struct TextComposition: Equatable {
             fence = newUnits.count - typed.utf16.count + end
         }
         return out
+    }
+
+    private mutating func clearMark() {
+        marked = nil
+        markedSelection = NSRange(location: 0, length: 0)
+        markedReplacement = nil
     }
 }
 
@@ -331,7 +338,7 @@ enum TextInputRules {
     /// hardware keyboard, Esc's key command), may move its caret: a button going down (a click, or the
     /// start of a drag) or a key going down (an arrow, Return as a key, ⇧Return and ⇧Tab among them, a
     /// shortcut, a modifier). Then what was typed is no longer just before the caret there, so the input
-    /// view forgets it (`TextComposition.forget`, what is composed going first), and a correction
+    /// view forgets it (`TextComposition.forget`), and a correction
     /// dictation makes later never backspaces where the caret is now. Typing leaves it: text, a backspace
     /// among it, and a Return or a Tab typed as text, which keeps what was typed and makes what came
     /// before it final instead (`endOfReturnOrTab`, `TextComposition.fence`). Moves, scrolls and every up

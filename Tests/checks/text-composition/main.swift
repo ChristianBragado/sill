@@ -60,8 +60,8 @@ struct Chat: Equatable {
 /// What the app does with what an edit leaves (InputOverlayView.typed, each output through
 /// StreamClient.sendInput): each output goes to the Mac, and before one that may move the Mac's caret
 /// (TextInputRules.movesCaret) the input view forgets what was typed (StreamClient.onCaretMayMove, then
-/// InputOverlayView.forgetTyped, which does nothing while nothing is remembered or composed), what that
-/// forget sends going first. No text moves the caret since the fence (a Return or a Tab typed keeps what
+/// InputOverlayView.forgetTyped, which discards what is remembered or composed). No text moves the caret
+/// since the fence (a Return or a Tab typed keeps what
 /// was typed), so this never forgets but under a mutant that says one does, as the app then would.
 /// What goes reaches both the Mac's text field (`mac`) and a chat (`chat`). True when it forgot.
 @discardableResult
@@ -200,16 +200,16 @@ do {   // emoji and combining marks count as one character on the Mac
     check("a combining mark that joins the last character retypes it whole", accent == [.backspaces(1), .text("é")] && mac == "abé")
 }
 
-do {   // a forget (the Mac's caret is about to move: a click, a key, a pick) sends what is composed
-       // first, as it stands, where the caret still is, then forgets everything
+do {   // a focus change discards a mark and starts a new local document
     var c = C()
     var mac = ""
     apply(c.insert("hello"), to: &mac)
     c.setMarked("ㄏㄠ", selected: NSRange(location: 2, length: 0))
     let out = c.forget()
     apply(out, to: &mac)
-    check("a forget sends what is composed, as it stands, before the caret moves", out == [.text("ㄏㄠ")] && mac == "helloㄏㄠ")
+    check("a forget discards what is composed before the caret moves", out == [] && mac == "hello")
     check("…then forgets it all", c.sent.isEmpty && !c.isComposing && c.length == 0 && c.markedRange == nil)
+    check("a late unmark after forgetting sends nothing", c.unmark() == [])
     check("a forget with nothing composed sends nothing", c.forget() == [] && c.sent.isEmpty)
 }
 
@@ -257,10 +257,10 @@ do {   // dictation's last correction of a phrase (its punctuation and capitals)
     let marked = c.generation
     let composed = c.forget()
     apply(composed, to: &mac)
-    check("a forget while composing sends the composition, then starts a new document",
-          composed == [.text("ㄋ")] && mac == "earlier helloyㄋ" && c.generation == marked + 1 && !c.isComposing)
+    check("a forget while composing discards the composition and starts a new document",
+          composed == [] && mac == "earlier helloy" && c.generation == marked + 1 && !c.isComposing)
     check("…and a correction of the composition taken before it sends nothing",
-          c.replace(NSRange(location: 1, length: 1), with: "你", taken: marked) == [] && c.length == 0 && mac == "earlier helloyㄋ")
+          c.replace(NSRange(location: 1, length: 1), with: "你", taken: marked) == [] && c.length == 0 && mac == "earlier helloy")
 }
 
 do {   // dictation types a phrase, the person presses Return (a chat sends the line, a terminal runs it),
@@ -654,8 +654,8 @@ do {   // a selection and a composition
     c.select(NSRange(location: 1, length: 1))
     let out = c.setMarked("ㄋ", selected: NSRange(location: 1, length: 0))
     apply(out, to: &mac)
-    check("a composition over a selection replaces it: the selected text goes from the Mac first",
-          out == [.backspaces(1)] && mac == "a" && c.document == "aㄋ" && c.selection == nil)
+    check("a composition over a selection changes only the local document before commit",
+          out == [] && mac == "ab" && c.document == "aㄋ" && c.selection == nil)
     c.select(NSRange(location: 0, length: 1))
     check("no selection is kept while an input method composes", c.selection == nil && c.selectedRange == NSRange(location: 2, length: 0))
     apply(c.insert("你"), to: &mac)
@@ -663,6 +663,10 @@ do {   // a selection and a composition
     c.select(NSRange(location: 0, length: 1))
     check("an empty composition with nothing composed sends nothing and leaves a selection as it was",
           c.setMarked("", selected: NSRange(location: 0, length: 0)) == [] && c.selection == NSRange(location: 0, length: 1) && mac == "a你")
+    c.setMarked("draft", selected: NSRange(location: 5, length: 0))
+    apply(c.forget(), to: &mac)
+    check("discarding a mark over a selection leaves the Mac unchanged",
+          mac == "a你" && c.document.isEmpty && c.unmark() == [])
 }
 
 do {   // the tail: kept whole to its limit, trimmed past it, never while composing
@@ -896,14 +900,16 @@ func randomRuns(_ runs: Int, alphabet: [String], forgets: Bool) -> (fails: Int, 
             case 1:
                 let w = word()
                 (_, low, returned) = typeLow(c.setMarked(w, selected: NSRange(location: Int.random(in: 0...w.utf16.count, using: &generator), length: 0)), into: &c, mac: &mac)
-                if let selected = before.selection {
+                if c.sent != before.sent || mac != macBefore {
+                    why = "marking changed the Mac"
+                } else if let selected = before.selection, !w.isEmpty {
                     // What of it follows the fence, when it reaches back across it.
                     let from = max(selected.location, before.fence)
                     let gone = NSRange(location: from, length: selected.location + selected.length - from)
-                    if c.sent != (before.sent as NSString).replacingCharacters(in: gone, with: "") {
-                        why = "a composition over a selection did not replace it"
+                    if c.document != (before.sent as NSString).replacingCharacters(in: gone, with: w) {
+                        why = "a composition did not replace the local selection"
                     }
-                } else if c.sent != before.sent { why = "a composition changed what was sent" }
+                }
             case 2: (_, low, returned) = typeLow(c.unmark(), into: &c, mac: &mac)
             case 3: (_, low, returned) = typeLow(c.deleteBackward(), into: &c, mac: &mac)
             case 4:
@@ -923,15 +929,10 @@ func randomRuns(_ runs: Int, alphabet: [String], forgets: Bool) -> (fails: Int, 
                     if refusal != .final || out != [] || c != before { why = "a correction refused for what is final changed something" }
                 }
             case 5:
-                // As the input view's own forget sends it: what was composed goes with it, and there is
-                // nothing left to forget after it.
-                let forgot = typeLow(c.forget(), into: &c, mac: &mac)
-                low = forgot.low
+                low = typeLow(c.forget(), into: &c, mac: &mac).low
                 everReset = true
                 if c.isComposing { why = "a forget kept the composition on the device" }
-                else if let composed = before.marked, !mac.hasSuffix(before.sent + composed) {
-                    why = "a forget lost what was composed"
-                } else if forgot.forgot { why = "a forget's own composition made the input view forget again" }
+                else if mac != macBefore { why = "a forget changed the Mac" }
             case 6:
                 // A correction whose range the text system took before a forget: past the document's end.
                 guard let range = stale, range.location > c.length else { break }
@@ -1036,7 +1037,10 @@ func randomRuns(_ runs: Int, alphabet: [String], forgets: Bool) -> (fails: Int, 
             if why == nil, c.length != c.document.utf16.count { why = "the length is not the document's" }
             if why == nil, !mac.hasSuffix(c.sent) { why = "the Mac's text does not end with what is remembered" }
             if why == nil, !everReset, mac != c.sent { why = "with nothing forgotten, the Mac's text is not what was sent" }
-            if why == nil, let m = c.markedRange, m.location != c.sent.utf16.count { why = "the composition does not follow what was sent" }
+            if why == nil, let m = c.markedRange,
+               m.location < c.fence || m.location + m.length > c.length || m.length != c.marked?.utf16.count {
+                why = "the mark is outside the editable part of the local document"
+            }
             if let why {
                 failed += 1
                 if firstFailure == nil { firstFailure = "run \(run), step \(step): \(why) (Mac \(mac.debugDescription), sent \(c.sent.debugDescription), fence \(c.fence))" }
