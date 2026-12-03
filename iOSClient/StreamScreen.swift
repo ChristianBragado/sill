@@ -1069,6 +1069,7 @@ struct StreamScreen: View {
         if tour != nil { takers.insert(.tour) }
         if drawerOpen { takers.insert(.drawer) }
         if menusOpen { takers.insert(.menus) }
+        if client.activeCompositionDraft != nil { takers.insert(.composition) }
         return takers
     }
 

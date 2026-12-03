@@ -25,8 +25,29 @@ struct SharedInputDeck<Picture: View>: View {
     @State private var draftToken: UUID?
     @State private var draftHasText = false
     @State private var draftEditor = CompositionDraftEditor()
+    @ObservedObject private var keyboardFrame = KeyboardFrameMonitor.shared
 
     var body: some View {
+        Group {
+            if draftToken != nil {
+                GeometryReader { geometry in
+                    draftingLayout
+                        .padding(.bottom, keyboardInset(in: geometry))
+                }
+            } else {
+                sharedLayout
+            }
+        }
+        .onChange(of: drawerOpen) { wasOpen, open in
+            if wasOpen && !open && canNavigate { appsFocused = true }
+        }
+        .onChange(of: client.activeCompositionDraft) { _, current in
+            if draftToken != current { closeDraft() }
+        }
+        .onDisappear { closeDraft() }
+    }
+
+    @ViewBuilder private var sharedLayout: some View {
         if let band = fold.verticalBand {
             HStack(spacing: 0) {
                 picture().frame(width: max(0, band.minX))
@@ -47,6 +68,31 @@ struct SharedInputDeck<Picture: View>: View {
         }
     }
 
+    @ViewBuilder private var draftingLayout: some View {
+        if let band = fold.verticalBand {
+            HStack(spacing: 0) {
+                picture().frame(width: max(0, band.minX))
+                Color.black.frame(width: band.width)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    deck
+                }
+            }
+        } else {
+            VStack(spacing: 0) {
+                picture()
+                deck
+            }
+        }
+    }
+
+    private func keyboardInset(in geometry: GeometryProxy) -> CGFloat {
+        let region = geometry.frame(in: .global)
+        guard let keyboard = keyboardFrame.frame, region.height > 0,
+              region.intersects(keyboard) else { return 0 }
+        return max(0, region.maxY - keyboard.minY) * geometry.size.height / region.height
+    }
+
     private var acceptsInput: Bool { !drawerOpen && !menusOpen && !client.lockView }
     private var canNavigate: Bool { client.connected && client.lockWhy == nil && !client.lockView }
 
@@ -59,7 +105,6 @@ struct SharedInputDeck<Picture: View>: View {
                 draftRow
                     .allowsHitTesting(acceptsInput)
                     .accessibilityHidden(!acceptsInput)
-                Spacer(minLength: 0)
             } else if mode == .keyboard {
                 SharedKeyboardView(client: client, acceptsInput: acceptsInput)
             } else {
@@ -77,13 +122,6 @@ struct SharedInputDeck<Picture: View>: View {
         .padding(.bottom, 12)
         .background(Palette.bar)
         .foregroundStyle(Palette.text)
-        .onChange(of: drawerOpen) { wasOpen, open in
-            if wasOpen && !open && canNavigate { appsFocused = true }
-        }
-        .onChange(of: client.activeCompositionDraft) { _, current in
-            if draftToken != current { closeDraft() }
-        }
-        .onDisappear { closeDraft() }
     }
 
     private var toolbar: some View {
@@ -128,16 +166,18 @@ struct SharedInputDeck<Picture: View>: View {
     private var draftRow: some View {
         HStack(spacing: 4) {
             CompositionDraftField(editor: draftEditor, hasText: $draftHasText)
-                .frame(minHeight: 44)
+                .frame(height: 44)
                 .padding(.horizontal, 10)
                 .background(Palette.panel, in: RoundedRectangle(cornerRadius: 8))
-            Button("Cancel") { closeDraft() }
-                .frame(minWidth: 50, minHeight: 44)
-                .accessibilityIdentifier("shared-compose-cancel")
-            Button("Send", action: sendDraft)
-                .frame(minWidth: 44, minHeight: 44)
-                .disabled(!draftHasText)
-                .accessibilityIdentifier("shared-compose-send")
+            Button { closeDraft() } label: {
+                Text("Cancel").frame(minWidth: 50, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("shared-compose-cancel")
+            Button(action: sendDraft) {
+                Text("Send").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .disabled(!draftHasText)
+            .accessibilityIdentifier("shared-compose-send")
         }
         .padding(.horizontal, 6)
     }
