@@ -21,7 +21,8 @@ import StreamProtocol
 /// window fits, so a rotation or an Aa step only re-places the window and
 /// restarts the pipeline; no display is recreated and nothing flashes on the Mac. The encoded
 /// frame is always exactly the window's rectangle (`sourceRect`), so the envelope is invisible on
-/// the device. To get the task's literal "display sized to the panel", make `envelope` return
+/// the device. An attached sheet that extends outside that crop gets its own temporary crop.
+/// To get the task's literal "display sized to the panel", make `envelope` return
 /// `windowSize`. Aa "Off" is treated as 1.0 here: the window is off the user's screen and goes
 /// back on deselect, and 1.0 is the only scale that maps device points 1:1 to Mac points.
 ///
@@ -121,8 +122,14 @@ final class VirtualStage {
         return Self.fraction(of: CGDisplayBounds(d.displayID), inside: live) >= 0.9
     }
 
-    /// The window's rectangle in display-local points, trimmed to even output pixels.
+    /// The base window's rectangle in display-local points, trimmed to even output pixels.
     private(set) var captureRect: CGRect = .zero
+    /// The actual crop of the running pipeline. A sheet may replace the base crop temporarily.
+    private(set) var runningCrop: CGRect?
+    private(set) var windowCapture: Prepared?
+    private var attachedSheet: StageSheetCapture.Window?
+    private var refusedSheetCrop: CGRect?
+    var attachedSheetWindowID: CGWindowID? { attachedSheet?.id }
     /// Height of the menu bar macOS draws on the virtual display. A guess until measured from
     /// NSScreen after the first display comes up, then cached for the process.
     private var menuInset: CGFloat = 24
@@ -180,9 +187,71 @@ final class VirtualStage {
     /// The captured rectangle in global screen coordinates: what the device's touch fractions map
     /// onto. Nil when nothing is staged.
     var captureRectOnScreen: CGRect? {
-        guard isStaged, let d = display, captureRect != .zero else { return nil }
+        guard let d = display, d.isAlive, let runningCrop else { return nil }
         let b = CGDisplayBounds(d.displayID)
-        return captureRect.offsetBy(dx: b.minX, dy: b.minY)
+        return runningCrop.offsetBy(dx: b.minX, dy: b.minY)
+    }
+
+    func confirmCapture(_ crop: CGRect, windowID: CGWindowID) {
+        guard placement?.windowID == windowID, display?.isAlive == true else { return }
+        runningCrop = crop
+    }
+
+    /// The existing app filter already sees sheets. Change only its crop and keep the parent,
+    /// display, application filter and capture scale in place.
+    func sheetCapture(captureScale: CGFloat) -> Prepared? {
+        guard let windowCapture, let d = display, d.isAlive else { return nil }
+        let crop = StageSheetCapture.crop(window: windowCapture.sourceRect, sheet: attachedSheet,
+                                          display: CGDisplayBounds(d.displayID), scale: captureScale)
+        if crop == windowCapture.sourceRect { refusedSheetCrop = nil }
+        guard crop != windowCapture.sourceRect, crop != refusedSheetCrop else { return windowCapture }
+        return Prepared(filter: windowCapture.filter, sourceRect: crop, describe: windowCapture.describe + " — attached sheet")
+    }
+
+    func refuseSheetCrop(_ crop: CGRect) {
+        guard crop != captureRect else { return }
+        refusedSheetCrop = crop
+    }
+
+    /// The AX hierarchy supplies the parent relationship. The on-screen WindowServer row gives
+    /// the capture bounds and keeps an off-display, stale or unrelated panel out of the crop.
+    func refreshAttachedSheet() {
+        let previous = attachedSheet
+        attachedSheet = verifiedAttachedSheet()
+        if previous != attachedSheet { refusedSheetCrop = nil }
+    }
+
+    private func verifiedAttachedSheet() -> StageSheetCapture.Window? {
+        guard mayMakeDisplay?() ?? true, windowCapture != nil, let p = placement, let d = display, d.isAlive else { return nil }
+        var childrenValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(p.element, kAXChildrenAttribute as CFString, &childrenValue) == .success,
+              let children = childrenValue as? [AXUIElement] else { return nil }
+        var sheetFrames: [CGRect] = []
+        for child in children.prefix(32) {
+            guard mayMakeDisplay?() ?? true else { return nil }
+            AXUIElementSetMessagingTimeout(child, 0.10)
+            var role: CFTypeRef?
+            let read = AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &role)
+            if read == .cannotComplete { return nil }
+            if read == .success, role as? String == kAXSheetRole, let frame = WindowSizer.frame(of: child) {
+                sheetFrames.append(frame)
+            }
+        }
+        guard !sheetFrames.isEmpty, mayMakeDisplay?() ?? true,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let windows: [StageSheetCapture.Window] = list.compactMap { info in
+            guard info[kCGWindowOwnerPID as String] as? pid_t == p.pid,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+            return StageSheetCapture.Window(id: id, pid: p.pid, frame: frame)
+        }
+        guard let parent = windows.first(where: { $0.id == p.windowID }) else { return nil }
+        let bounds = CGDisplayBounds(d.displayID)
+        // The window list is front to back. Use the front sheet if multiple sheets are attached.
+        let matches = sheetFrames.compactMap { StageSheetCapture.attachedWindow(to: parent, sheetFrame: $0, on: bounds, among: windows) }
+        return windows.first(where: { matches.contains($0) })
     }
 
     /// The staged window's current rectangle on the display, in display-local points. Nil when
@@ -349,6 +418,9 @@ final class VirtualStage {
             placedSize = bounds.size
             askedSize = wanted
             fullScreen = true
+            windowCapture = nil
+            attachedSheet = nil
+            refusedSheetCrop = nil
             Stats.shared.bump("vd.fullScreen")
             let fresh = await catalog.resolveWindow(id: p.windowID) ?? window
             // No releaseWindow here: a full-screen window cannot be put back mid-Space anyway.
@@ -499,9 +571,13 @@ final class VirtualStage {
         // are their own windows and were missing from the stream (Messages' filter popover,
         // 2026-09-23). Nothing else lives on the virtual display, so this shows exactly the app.
         // Whatever lies outside the window's rectangle is still cut by the crop.
-        let filter = fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
+        let application = fresh.owningApplication.flatMap { $0.processID == p.pid ? $0 : nil }
+        let filter = application.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
             ?? SCContentFilter(display: scDisplay, including: [fresh])
-        return Prepared(filter: filter, sourceRect: crop, describe: describe)
+        let prepared = Prepared(filter: filter, sourceRect: crop, describe: describe)
+        windowCapture = application == nil ? nil : prepared
+        refreshAttachedSheet()
+        return sheetCapture(captureScale: captureScale) ?? prepared
     }
 
     /// The refresh rate the next display is made at; see `prepare`.
@@ -613,7 +689,7 @@ final class VirtualStage {
         for info in list {
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  let id = info[kCGWindowNumber as String] as? CGWindowID, id != keep,
+                  let id = info[kCGWindowNumber as String] as? CGWindowID, id != keep, id != attachedSheetWindowID,
                   let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
                   let b = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: b as CFDictionary),
@@ -685,6 +761,10 @@ final class VirtualStage {
         askedSize = nil
         askedDest = nil
         captureRect = .zero
+        runningCrop = nil
+        windowCapture = nil
+        attachedSheet = nil
+        refusedSheetCrop = nil
         catalog.stagedWindowID = nil
         EmergencySnapshot.set(nil)
     }

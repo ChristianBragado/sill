@@ -1753,7 +1753,7 @@ package final class StreamCoordinator {
     /// what the injector maps the client's fractions onto. Nil when nothing is streaming, so
     /// input that arrives between sources is dropped rather than poked at the wrong window.
     private func currentSourceRect() -> CGRect? {
-        if switching && (streamShowsFit || fitSession != nil) { return nil }
+        if switching && (streamShowsFit || fitSession != nil || stage.isStaged) { return nil }
         switch active {
         case .none:
             return nil
@@ -1766,7 +1766,7 @@ package final class StreamCoordinator {
         case .window(let id):
             // On the virtual display the video is the captured crop, not the whole window: an app
             // that took a larger size than asked overhangs the display and the overhang is not shown.
-            if virtualDisplay, stage.isStaged, let onScreen = stage.captureRectOnScreen { return onScreen }
+            if virtualDisplay, stage.isStaged { return stage.captureRectOnScreen }
             // The catalog only refreshes every 2 s, so ask the window server for live bounds —
             // but cache them briefly, or a 120 Hz Pencil drag hits it on every single event.
             let now = CFAbsoluteTimeGetCurrent()
@@ -1821,7 +1821,7 @@ package final class StreamCoordinator {
             return desktopFrame.map { .rect($0) }
         case .window(let id):
             guard !synthetic else { return nil }
-            if virtualDisplay, stage.isStaged, let onScreen = stage.captureRectOnScreen { return .rect(onScreen) }
+            if virtualDisplay, stage.isStaged { return stage.captureRectOnScreen.map { .rect($0) } }
             return currentSourceRect().map { .window(id, $0) }
         }
     }
@@ -2149,8 +2149,9 @@ package final class StreamCoordinator {
     /// of a window never gets here while locked (`handle` refuses it). The gate is read again after each
     /// await that could let a lock in: before a window is staged and before any capture starts. Unlocked,
     /// a pick forgets the window that would have come back.
-    func select(_ source: StreamSource, bringForward: Bool = false) async {
+    func select(_ source: StreamSource, bringForward: Bool = false, reframeStage: Bool = false) async {
         guard !switching, !shuttingDown else { return }
+        let priorScale = streamPixelScale, priorRate = fps
         var source = source
         switch restore.select(source, active: active, pick: bringForward, reading: lockReading, offConsoleView: lockGate.offConsoleView) {
         case .proceed: break
@@ -2158,6 +2159,7 @@ package final class StreamCoordinator {
         case .stay: return
         }
         switching = true
+        if reframeStage { pointer.setGeometry(nil, fps: fps) }
         captureAttempt = UUID()  // a stop reported by the replaced capture cannot end its successor
         stoppedDuringStart = false
         switchingToDesktop = source == .desktop
@@ -2382,8 +2384,17 @@ package final class StreamCoordinator {
                 do {
                     // Sill's own display is 2x: the knob, as before (CaptureScale.virtualDisplay).
                     let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
-                    let prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
+                    let prepared: VirtualStage.Prepared
+                    if reframeStage, priorRate == fps, priorScale == stageScale, stage.placement?.windowID == id {
+                        stage.refreshAttachedSheet()
+                        guard let existing = stage.sheetCapture(captureScale: stageScale) else {
+                            throw VirtualStage.Failure.notListedBySCK
+                        }
+                        prepared = existing
+                    } else {
+                        prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
                                                            refreshHz: fps, home: home)
+                    }
                     _ = fits.take(id)     // the stage puts it back from now on; a staging that failed keeps the record
                     guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }
                     filter = prepared.filter
@@ -2512,9 +2523,22 @@ package final class StreamCoordinator {
         }
 
         do {
-            try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale,
-                                    width: width, height: height, describe: describe, title: title, kind: kind, picture: picture)
+            do {
+                try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale,
+                                        width: width, height: height, describe: describe, title: title, kind: kind, picture: picture)
+            } catch {
+                guard case .window(let id) = source, stage.placement?.windowID == id, let crop = sourceRect,
+                      let base = stage.windowCapture, crop != base.sourceRect,
+                      lockAllowed.virtualDisplay, !shuttingDown, !deselectWhenSettled else { throw error }
+                stage.refuseSheetCrop(crop)
+                print("Capture of the attached sheet failed: \(error); returning to the staged window crop.")
+                let pixelScale = CaptureScale.effective(knob: captureScale, displayScale: displayScale)
+                try await startPipeline(source: source, filter: base.filter, sourceRect: base.sourceRect, displayScale: displayScale,
+                                        width: evenPixels(base.sourceRect.width * pixelScale), height: evenPixels(base.sourceRect.height * pixelScale),
+                                        describe: base.describe, title: title, kind: kind, picture: picture)
+            }
         } catch {
+            if case .window = source, !lockAllowed.windows { await lockedMidSwitch(source); return }
             // `picked`, not a catalog lookup: a staged window may have left the on-screen list.
             if virtualDisplay, stage.isStaged, let w = picked {
                 // The display filter failed to start: send the window home and stream it there.
@@ -2753,7 +2777,11 @@ package final class StreamCoordinator {
                 self?.captureStopped(error, attempt: attempt)
             }
             let staleFit = picture == .fittedDesktop && (!fitSessionIsWanted || pickArrivedWhileSwitching != nil)
-            if stoppedDuringStart || shuttingDown || staleFit {
+            var staleStage = false
+            if sourceRect != nil, case .window(let id) = source {
+                staleStage = !lockAllowed.virtualDisplay || stage.placement?.windowID != id || stage.display?.isAlive != true
+            }
+            if stoppedDuringStart || shuttingDown || staleFit || staleStage {
                 await capture.stop()
                 throw CancellationError()
             }
@@ -2767,6 +2795,7 @@ package final class StreamCoordinator {
         if streamShowsFit {
             fitSession?.confirmCapture(size: desktopStage.captureRectOnScreen?.size)
         }
+        if let sourceRect, case .window(let id) = source { stage.confirmCapture(sourceRect, windowID: id) }
         active = source
         streamDisplayScale = displayScale
         injector.displayScale = displayScale
@@ -2966,12 +2995,16 @@ package final class StreamCoordinator {
         // window under the click point.
         let point = injectorProbePoint(event)
         let cover = point.flatMap { Self.topmostWindow(at: $0) }
-        let covered = cover != nil && cover?.id != id            // any other window over the spot, same app or not
+        if staged, cover?.pid == pid, cover?.id != id, stage.attachedSheetWindowID == nil { stage.refreshAttachedSheet() }
+        let sheet = staged ? stage.attachedSheetWindowID : nil
+        let covered = cover != nil && cover?.id != id && cover?.id != sheet
         // On the virtual display a cover is a stranger (a window left there by an earlier run):
         // move it off, then the click lands.
         if staged, covered { stage.evictForeignWindows() }
         let notActive = needsFocus && Self.activePID(trustAppKit: appKitLoop) != pid
-        if needsFocus, !notActive, let focused = desktopStage.windows.focusedWindowID(pid: pid) {
+        if needsFocus, sheet != nil {
+            keyboardBlockedBySibling = false
+        } else if needsFocus, !notActive, let focused = desktopStage.windows.focusedWindowID(pid: pid) {
             keyboardBlockedBySibling = focused != id
         }
         let siblingFocused = needsFocus && keyboardBlockedBySibling
@@ -2987,7 +3020,7 @@ package final class StreamCoordinator {
         // One window lookup serves both.
         if answered, lockAllowed.actsOnWindows {
             if staged, let element = stage.placement?.element {
-                if needsFocus { WindowSizer.makeKey(element, pid: pid) }
+                if needsFocus, sheet == nil { WindowSizer.makeKey(element, pid: pid) }
             } else if let window, window.owningApplication?.processID == pid,
                       let element = sizer.element(for: window), lockAllowed.actsOnWindows {
                 if (covered || siblingFocused), WindowSizer.raise(element) { Stats.shared.bump("win.raised") }
@@ -3002,7 +3035,9 @@ package final class StreamCoordinator {
             while self.captureAttempt == attempt, self.lockAllowed.actsOnWindows, CFAbsoluteTimeGetCurrent() < deadline {
                 let active = Self.activePID(trustAppKit: self.appKitLoop) == pid
                 let onTop = staged || (point.map { Self.topmostWindow(at: $0)?.id == id } ?? true)
-                if active, needsFocus, let focused = self.desktopStage.windows.focusedWindowID(pid: pid) {
+                if active, needsFocus, staged, self.stage.attachedSheetWindowID != nil {
+                    self.keyboardBlockedBySibling = false
+                } else if active, needsFocus, let focused = self.desktopStage.windows.focusedWindowID(pid: pid) {
                     self.keyboardBlockedBySibling = focused != id
                 }
                 if active && onTop && (!needsFocus || !self.keyboardBlockedBySibling) { break }
@@ -3065,7 +3100,10 @@ package final class StreamCoordinator {
         lastClickLog = now
         let p = InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
         let top = Self.topmostWindow(at: p)
-        let verdict = top?.id == id ? "the streamed window" : "window \(top.map { String($0.id) } ?? "none"), not the streamed \(id)"
+        let verdict: String
+        if top?.id == id { verdict = "the streamed window" }
+        else if let top, top.id == stage.attachedSheetWindowID { verdict = "the streamed window's attached sheet \(top.id)" }
+        else { verdict = "window \(top.map { String($0.id) } ?? "none"), outside the streamed window \(id)" }
         print("Click at (\(Int(p.x)),\(Int(p.y))) in (\(Int(rect.minX)),\(Int(rect.minY)),\(Int(rect.width))×\(Int(rect.height))) → \(verdict)")
     }
 
@@ -3199,8 +3237,21 @@ package final class StreamCoordinator {
                 failDesktopFit(session, reason: error.localizedDescription)
             }
         }
-        guard !switching, !shuttingDown, case .window(let id) = active, !(virtualDisplay && stage.isStaged),
-              let w = catalog.window(id: id), capturePixelScale(of: w) != streamPixelScale else { return }
+        guard !switching, !shuttingDown, case .window(let id) = active else { return }
+        if virtualDisplay, stage.isStaged {
+            let attempt = captureAttempt
+            Task { @MainActor in
+                guard !self.switching, !self.shuttingDown, self.lockAllowed.actsOnWindows,
+                      self.captureAttempt == attempt, self.catalog.clientCount > 0,
+                      self.active == .window(id), self.stage.placement?.windowID == id else { return }
+                self.stage.refreshAttachedSheet()
+                guard let crop = self.stage.sheetCapture(captureScale: self.streamPixelScale),
+                      crop.sourceRect != self.stage.runningCrop else { return }
+                await self.select(.window(id), reframeStage: true)
+            }
+            return
+        }
+        guard let w = catalog.window(id: id), capturePixelScale(of: w) != streamPixelScale else { return }
         Task { @MainActor in
             guard !self.switching, self.active == .window(id) else { return }
             await self.select(.window(id))
@@ -3274,8 +3325,8 @@ package final class StreamCoordinator {
         }
         // An app that let the activation run into its timeout gets no more AX calls from here.
         guard answered else { return false }
-        if staged, let element = stage.placement?.element {
-            WindowSizer.makeKey(element, pid: pid)
+        if staged {
+            if stage.attachedSheetWindowID == nil, let element = stage.placement?.element { WindowSizer.makeKey(element, pid: pid) }
         } else if let w = catalog.window(id: id), let element = sizer.element(for: w) {
             WindowSizer.makeKey(element, pid: pid)
         }
