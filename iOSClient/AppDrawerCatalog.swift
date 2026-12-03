@@ -13,8 +13,14 @@ struct AppDrawerCatalog {
     let currentWindowID: UInt32?
 
     /// Keep Finder's folder context and ordinary app picks on their existing paths.
-    static func readsWindow(_ window: WindowInfo, searchResult: Bool, onReadingCover: Bool) -> Bool {
-        searchResult && onReadingCover && window.bundleID != "com.apple.finder"
+    static func readsWindow(_ window: WindowInfo, searchResult: Bool, onReadingCover: Bool,
+                            source: StreamSource, desktopFitRequested: Bool) -> Bool {
+        guard searchResult, onReadingCover, window.bundleID != "com.apple.finder" else { return false }
+        switch source {
+        case .desktop: return !desktopFitRequested
+        case .window: return true
+        case .none: return false
+        }
     }
 
     /// App-name matches already have a row with access to all of that app's windows.

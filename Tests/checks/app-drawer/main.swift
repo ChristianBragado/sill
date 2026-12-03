@@ -31,9 +31,19 @@ expect(oldHost.matchingWindowTitles("  Downl  ").map(\.id) == [downloads.id], "A
 expect(oldHost.matchingWindowTitles("FINDER").isEmpty, "An app name has no duplicate window result")
 expect(oldHost.matchingWindowTitles("  ").isEmpty, "An empty search keeps the normal app list")
 
-expect(AppDrawerCatalog.readsWindow(text, searchResult: true, onReadingCover: true), "The closed upright cover reads an exact document result")
-expect(!AppDrawerCatalog.readsWindow(downloads, searchResult: true, onReadingCover: true), "Finder keeps the desktop context for dragging")
-expect(!AppDrawerCatalog.readsWindow(text, searchResult: false, onReadingCover: true), "App navigation keeps the regular selection")
-expect(!AppDrawerCatalog.readsWindow(text, searchResult: true, onReadingCover: false), "Other postures keep their regular selection")
+expect(AppDrawerCatalog.readsWindow(text, searchResult: true, onReadingCover: true, source: .desktop, desktopFitRequested: false),
+       "The closed upright cover reads an exact document result from the ordinary desktop")
+expect(!AppDrawerCatalog.readsWindow(text, searchResult: true, onReadingCover: true, source: .desktop, desktopFitRequested: true),
+       "A requested or confirmed fitted desktop retains primary window selection within the desktop")
+expect(AppDrawerCatalog.readsWindow(text, searchResult: true, onReadingCover: true, source: .window(downloads.id), desktopFitRequested: true),
+       "An existing window stream can read an exact result even with a remembered Fit preference")
+expect(!AppDrawerCatalog.readsWindow(downloads, searchResult: true, onReadingCover: true, source: .desktop, desktopFitRequested: false),
+       "Finder keeps the desktop context for dragging")
+expect(!AppDrawerCatalog.readsWindow(text, searchResult: false, onReadingCover: true, source: .desktop, desktopFitRequested: false),
+       "App navigation keeps the regular selection")
+expect(!AppDrawerCatalog.readsWindow(text, searchResult: true, onReadingCover: false, source: .desktop, desktopFitRequested: false),
+       "Other postures keep their regular selection")
+expect(!AppDrawerCatalog.readsWindow(text, searchResult: true, onReadingCover: true, source: .none, desktopFitRequested: false),
+       "An empty stream leaves selection on its existing path")
 
 print("app-drawer: grouped titles, stable IDs, exact current window and old hosts passed")

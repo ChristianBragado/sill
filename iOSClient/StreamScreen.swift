@@ -3160,7 +3160,8 @@ struct AppDrawer: View {
 
     private func windowRow(_ window: WindowInfo, current: Bool, searchResult: Bool = false) -> some View {
         let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let read = AppDrawerCatalog.readsWindow(window, searchResult: searchResult, onReadingCover: readsCoverSearchResults)
+        let read = AppDrawerCatalog.readsWindow(window, searchResult: searchResult, onReadingCover: readsCoverSearchResults,
+                                               source: client.active, desktopFitRequested: client.wantsDesktopFit)
         return HStack(spacing: 0) {
             drawerWindow(window, title: title, current: current, searchResult: searchResult, read: read)
             if client.active == .desktop && !client.macLocked {
