@@ -1461,9 +1461,11 @@ struct StreamScreen: View {
                 }
             }
             if uprightCover {
-                CoverPictureZoomButton(zoom: zoom, client: client, allowsReading: showsReading,
-                                       enabled: pictureReady && !drawerOpen)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                HStack {
+                    Spacer(minLength: 0)
+                    CoverPictureZoomButton(zoom: zoom, client: client, allowsReading: showsReading,
+                                           enabled: pictureReady && !drawerOpen)
+                }
                 .padding(.horizontal, 8)
                 .background(Color.black)
                 .opacity(drawerOpen ? 0 : 1)
