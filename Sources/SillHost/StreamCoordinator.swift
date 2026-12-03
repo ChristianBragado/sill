@@ -108,9 +108,10 @@ package final class StreamCoordinator {
     private typealias FitRequest = DesktopFitRequest<ObjectIdentifier>
     private var requestedFit: FitRequest?
     private var settledFit: FitRequest?
-    private var fitSettleTask: Task<Void, Never>?
+    private let fitDebounce = DesktopFitDebounce()
     private var desktopPanels: [ObjectIdentifier: Viewport] = [:]
-    private var fitSession: (id: UUID, request: FitRequest)?
+    private typealias FitPreparation = DesktopFitPreparation<ObjectIdentifier>
+    private var fitSession: FitPreparation?
     private var streamShowsFit = false
     private var fitRecoveryPending = false
     private var checkedStartupJournal = false
@@ -522,7 +523,7 @@ package final class StreamCoordinator {
         desktopStage.mayMakeDisplay = { !gate.locked }
         desktopStage.onLost = { [weak self] in
             guard let self, let session = self.fitSession else { return }
-            self.failDesktopFit(session.id, reason: "macOS removed the fitted display.")
+            self.failDesktopFit(session, reason: "macOS removed the fitted display.")
         }
         SessionLock.shared.onChange = { [weak self] in Task { @MainActor in await self?.lockChanged() } }
         SessionLock.shared.start(testHost: server.isTestHost)
@@ -1865,7 +1866,6 @@ package final class StreamCoordinator {
 
     private func changeDesktopFit(_ next: FitRequest?) {
         guard next != requestedFit else { return }
-        fitSettleTask?.cancel()
         let ownerChanged = requestedFit?.owner != next?.owner
         requestedFit = next
         if ownerChanged {
@@ -1874,10 +1874,8 @@ package final class StreamCoordinator {
             releaseDesktopFit()
             publishSettings()
         }
-        fitSettleTask = Task { @MainActor [weak self] in
-            // Wait for layout and text size to settle. Turning fit off and owner departure take effect immediately.
-            if next != nil { try? await Task.sleep(for: .milliseconds(180)) }
-            guard let self, !Task.isCancelled, self.requestedFit == next else { return }
+        fitDebounce.schedule(after: next == nil ? .zero : .milliseconds(180)) { [weak self] in
+            guard let self, self.requestedFit == next else { return }
             self.settledFit = next
             await self.reconcileDesktopFit()
         }
@@ -1925,10 +1923,11 @@ package final class StreamCoordinator {
         return !fitRecoveryPending
     }
 
-    private func failDesktopFit(_ id: UUID, reason: String) {
-        guard let session = fitSession, session.id == id else { return }
+    private func failDesktopFit(_ preparation: FitPreparation, reason: String) {
+        let action = preparation.failureAction(current: fitSession, requested: requestedFit)
+        guard action != .ignore else { return }
         releaseDesktopFit()
-        if requestedFit?.owner == session.request.owner, !lockReading.locked {
+        if action == .report, !shuttingDown, !lockReading.locked {
             desktopFitNote = "Using the existing display. " + reason
             print("Desktop fit: " + reason)
             publishSettings()
@@ -1940,16 +1939,17 @@ package final class StreamCoordinator {
         guard pickArrivedWhileSwitching == nil, let request = wantedDesktopFit else { return nil }
         // prepare also checks durable recovery before changing anything. Keep the session across resizes.
         let id = fitSession?.id ?? UUID()
-        fitSession = (id, request)
+        let preparation = FitPreparation(id: id, request: request)
+        fitSession = preparation
         do {
             let display = try await desktopStage.prepare(session: id, size: request.size, refreshHz: effectiveFPS)
-            guard fitSession?.id == id, fitSessionIsWanted else {
-                if fitSession?.id == id { releaseDesktopFit() }
+            guard fitSession === preparation, fitSessionIsWanted else {
+                if fitSession === preparation { releaseDesktopFit() }
                 return nil
             }
             return display
         } catch {
-            failDesktopFit(id, reason: error.localizedDescription)
+            failDesktopFit(preparation, reason: error.localizedDescription)
             return nil
         }
     }
@@ -1962,7 +1962,7 @@ package final class StreamCoordinator {
             return
         }
         if streamShowsFit, let session = fitSession {
-            failDesktopFit(session.id, reason: "Capture on the fitted display stopped.")
+            failDesktopFit(session, reason: "Capture on the fitted display stopped.")
         } else {
             Task { @MainActor in
                 guard self.captureAttempt == attempt else { return }
@@ -2485,7 +2485,7 @@ package final class StreamCoordinator {
             } else if source == .desktop {
                 // One more try, from a new look at the displays, with one line (CatalogLook.retryLine).
                 if picture == .fittedDesktop, let session = fitSession {
-                    failDesktopFit(session.id, reason: "Screen capture could not start on the fitted display.")
+                    failDesktopFit(session, reason: "Screen capture could not start on the fitted display.")
                 }
                 await startDesktopAgain(after: error, describe: picture == .fittedDesktop ? "the whole desktop" : describe,
                                         title: picture == .fittedDesktop ? "Whole Desktop" : title, kind: kind,
@@ -3111,7 +3111,7 @@ package final class StreamCoordinator {
             do {
                 try desktopStage.reconcileNewWindows(session: session.id)
             } catch {
-                failDesktopFit(session.id, reason: error.localizedDescription)
+                failDesktopFit(session, reason: error.localizedDescription)
             }
         }
         guard !switching, !shuttingDown, case .window(let id) = active, !(virtualDisplay && stage.isStaged),
@@ -3362,7 +3362,7 @@ package final class StreamCoordinator {
         injector.releaseAll()
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
         shuttingDown = true
-        fitSettleTask?.cancel()
+        fitDebounce.cancel()
         releaseDesktopFit()
         audio.shutdown()   // "Audio stopped: Sill is quitting."
         restoreFits(keeping: nil)

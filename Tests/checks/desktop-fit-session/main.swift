@@ -32,3 +32,36 @@ precondition(DesktopFitStatus(requested: true, desktopSelected: false, confirmed
 precondition(DesktopFitStatus(requested: true, desktopSelected: true, confirmed: true, note: nil) == .active)
 precondition(DesktopFitStatus(requested: true, desktopSelected: true, confirmed: false, note: reason) == .fallback(reason))
 print("Passed client fit status for ordinary, pending, confirmed, fallback, old-host and window streams.")
+
+@MainActor
+func verifyResizeDuringPreparation() async {
+    let debounce = DesktopFitDebounce()
+    await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
+        // The long wait must be replaced before it enters preparation.
+        debounce.schedule(after: .seconds(60)) { preconditionFailure("Superseded layout started") }
+        debounce.schedule(after: .zero) {
+            await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+                // The phone rotates while the first fit is awaiting WindowServer.
+                debounce.schedule(after: .zero) {
+                    resume.resume()
+                }
+            }
+            precondition(!Task.isCancelled, "Replacing the debounce cancelled a live capture switch")
+            finished.resume()
+        }
+    }
+}
+await verifyResizeDuringPreparation()
+
+let sessionID = UUID()
+let firstRequest = Request(owner: 1, size: CGSize(width: 935, height: 567))
+let nextRequest = Request(owner: 1, size: CGSize(width: 385, height: 240))
+let firstFit = DesktopFitPreparation(id: sessionID, request: firstRequest)
+let nextFit = DesktopFitPreparation(id: sessionID, request: nextRequest)
+let retry = DesktopFitPreparation(id: sessionID, request: firstRequest)
+precondition(firstFit.failureAction(current: firstFit, requested: nextRequest) == .restore)
+precondition(firstFit.failureAction(current: nextFit, requested: nextRequest) == .ignore)
+precondition(firstFit.failureAction(current: retry, requested: firstRequest) == .ignore)
+precondition(firstFit.failureAction(current: nil, requested: nil) == .ignore)
+precondition(nextFit.failureAction(current: nextFit, requested: nextRequest) == .report)
+print("Passed in-flight resize, stale failure, replacement ownership and current failure checks.")

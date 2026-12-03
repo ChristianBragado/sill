@@ -15,3 +15,42 @@ struct DesktopFitRequest<Device: Hashable>: Equatable {
                                                 height: max(1, (viewport.height / scale).rounded())))
     }
 }
+
+/// Waits for layout changes to settle. Once a switch starts, it owns its capture and recovery work.
+@MainActor
+final class DesktopFitDebounce {
+    private var pending: Task<Void, Never>?
+
+    func cancel() {
+        pending?.cancel()
+        pending = nil
+    }
+
+    func schedule(after delay: Duration, apply: @escaping @MainActor () async -> Void) {
+        cancel()
+        pending = Task {
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled else { return }
+            pending = nil
+            await apply()
+        }
+    }
+}
+
+/// Resizes reuse the journal's session ID. Each preparation has its own identity across awaits.
+final class DesktopFitPreparation<Device: Hashable> {
+    let id: UUID
+    let request: DesktopFitRequest<Device>
+
+    init(id: UUID, request: DesktopFitRequest<Device>) {
+        self.id = id
+        self.request = request
+    }
+
+    enum FailureAction { case ignore, restore, report }
+
+    func failureAction(current: DesktopFitPreparation?, requested: DesktopFitRequest<Device>?) -> FailureAction {
+        guard current === self else { return .ignore }
+        return requested == request ? .report : .restore
+    }
+}
