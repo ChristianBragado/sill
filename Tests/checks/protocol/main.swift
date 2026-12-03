@@ -656,8 +656,17 @@ check("catalog pick: the new host decodes the original source and Desktop hint",
 check("catalog pick: newer hosts accept all original source selections",
       [aWindow, .desktop, .none].allSatisfy { source in
           guard let request = Wire.decode(SelectSourceRequest.self, from: Wire.encode(source)) else { return false }
-          return request.source == source && request.preserveDesktopOnHost == nil
+          return request.source == source && request.preserveDesktopOnHost == nil && !request.keepWindowInPlace
       })
+
+let inPlacePick = Wire.encode(SelectSourceRequest(source: aWindow, keepWindowInPlace: true))
+check("in-place pick: older hosts still decode the window", Wire.decode(StreamSource.self, from: inPlacePick) == aWindow)
+check("in-place pick: the new host sees the placement preference",
+      Wire.decode(SelectSourceRequest.self, from: inPlacePick)?.keepWindowInPlace == true)
+let inPlaceCatalogPick = Wire.encode(SelectSourceRequest(source: aWindow, preserveDesktopOnHost: "launch-1", keepWindowInPlace: true))
+let decodedInPlaceCatalogPick = Wire.decode(SelectSourceRequest.self, from: inPlaceCatalogPick)
+check("in-place catalog pick: the hint applies if the window must stream by itself",
+      decodedInPlaceCatalogPick?.preserveDesktopOnHost == "launch-1" && decodedInPlaceCatalogPick?.keepWindowInPlace == true)
 
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))

@@ -40,14 +40,16 @@ MUTANTS = [
     (RULE, "S20 height ignored in the same place", "            && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance\n",
      "            && abs(a.width - b.width) <= tolerance\n"),
     # The wiring
-    (COORD, "W1 select's Desktop back to removing at once", "                await stage.leaveFullScreenIfNeeded()\n                await stage.releaseHome()\n            }",
-     "                await stage.leaveFullScreenIfNeeded()\n                stage.release()\n            }"),
+    (COORD, "W1 select's Desktop back to removing at once", "                await stage.leaveFullScreenIfNeeded()\n                await stage.releaseHome()\n                if wasStaged, case .window = source",
+     "                await stage.leaveFullScreenIfNeeded()\n                stage.release()\n                if wasStaged, case .window = source"),
     (COORD, "W2 Virtual Display off back to removing at once", "await stage.leaveFullScreenIfNeeded(); await stage.releaseHome()\n                if case .window = source",
      "await stage.leaveFullScreenIfNeeded(); stage.release()\n                if case .window = source"),
     (COORD, "W3 Quit waits", "        restoreFits(keeping: nil)\n        stage.release()\n", "        restoreFits(keeping: nil)\n        Task { await stage.releaseHome() }\n"),
     (COORD, "W4 a pick of another window removes the display", "                    await stage.leaveFullScreenIfNeeded()\n                    stage.releaseWindow()\n                }",
      "                    await stage.leaveFullScreenIfNeeded()\n                    await stage.releaseHome()\n                }"),
     (STAGE, "W5 releaseWindow forgets the display it left", "            homeward = (p, display?.displayID)", "            homeward = (p, nil)"),
+    (COORD, "W6 in-place capture still stages the window", "let stagePickedWindow = virtualDisplay && source != windowKeptInPlace",
+     "let stagePickedWindow = virtualDisplay"),
 ]
 caught = 0
 originals = {}

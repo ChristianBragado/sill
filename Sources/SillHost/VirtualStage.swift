@@ -741,8 +741,8 @@ final class VirtualStage {
     func releaseWindow() {
         if let p = placement {
             let ok = sizer.restore(p)
-            print(ok ? "Restored \(p.appName) — \(p.title) to \(Self.fmt(p.originalFrame))"
-                     : "Could not restore \(p.appName) — \(p.title) to \(Self.fmt(p.originalFrame)); it is on a real display but not where it was")
+            print(ok ? "Requested original frame \(Self.fmt(p.originalFrame)) for \(p.appName) — \(p.title)"
+                     : "Could not restore frame \(Self.fmt(p.originalFrame)) for \(p.appName) — \(p.title)")
             Stats.shared.bump("vd.restored")
             lastReleased = (p.windowID, p.element)   // for the eviction scan that may follow at once
             homeward = (p, display?.displayID)        // for `releaseHome`: the display waits for it to leave

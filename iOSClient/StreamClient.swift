@@ -3957,8 +3957,12 @@ final class StreamClient: ObservableObject {
         choicesSent += 1
         blockedCompositionSource = source == active ? nil : active
         invalidateEditingTarget()
-        let payload = host.map { Wire.encode(SelectSourceRequest(source: source, preserveDesktopOnHost: $0)) }
-            ?? Wire.encode(source)
+        let payload: Data
+        if case .window = source {
+            payload = Wire.encode(SelectSourceRequest(source: source, preserveDesktopOnHost: host, keepWindowInPlace: true))
+        } else {
+            payload = Wire.encode(source)
+        }
         sendAfterInput(.selectSource, payload)
         #if DEBUG
         // Layout harness (mock, no connection): show the pick locally so taps can be checked.

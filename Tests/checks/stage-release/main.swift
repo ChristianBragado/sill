@@ -158,9 +158,12 @@ check(stageSource.contains("func releaseHome() async"), "VirtualStage has its wa
 check(stageSource.contains("StageRelease.decide(") && stageSource.contains("StageRelease.afterRemoval("),
       "releaseHome and its look after the removal follow StageRelease")
 check(stageSource.contains("homeward = (p, display?.displayID)"), "releaseWindow notes the window on its way home and the display it left")
-// select's Desktop or nothing: the display goes once the window is home.
-check(coordinator.contains("                await stage.leaveFullScreenIfNeeded()\n                await stage.releaseHome()\n            }"),
-      "select's Desktop or nothing waits for the window to leave Sill's display")
+// A select that will not use the stage releases it before resolving the new capture.
+check(coordinator.contains("                await stage.leaveFullScreenIfNeeded()\n                await stage.releaseHome()\n                if wasStaged, case .window = source"),
+      "select's Desktop, in-place window or nothing waits for the window to leave Sill's display")
+check(coordinator.contains("let stagePickedWindow = virtualDisplay && source != windowKeptInPlace")
+      && coordinator.contains("if stagePickedWindow, stage.disabledReason == nil, lockAllowed.virtualDisplay"),
+      "an in-place pick bypasses virtual display preparation even with the Mac setting enabled")
 check(coordinator.contains("await stage.leaveFullScreenIfNeeded(); await stage.releaseHome()\n                if case .window = source"),
       "Virtual Display turned off waits for the window too")
 check(coordinator.contains("if virtualDisplay { await stage.releaseHome() }   // nothing streams"), "a stream that did not start waits too")

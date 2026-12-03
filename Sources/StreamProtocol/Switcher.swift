@@ -7,30 +7,36 @@ public enum StreamSource: Codable, Hashable {
     case desktop          // one of the Mac's displays: the main one unless a device stepped to another (kind 47)
 }
 
-/// A catalog pick made while watching Desktop. The source stays at the top level so hosts that
-/// decode only StreamSource still pick the window. The optional host launch ID scopes the hint to
-/// the running Mac whose catalog the device used.
+/// A source pick with optional window placement hints. The source stays at the top level so hosts
+/// that decode only StreamSource still pick the window.
 public struct SelectSourceRequest: Codable {
     public let source: StreamSource
+    /// Keep Desktop when this window is already visible on its captured display. The launch ID
+    /// scopes the hint to the running Mac whose catalog the device used.
     public let preserveDesktopOnHost: String?
+    /// Capture a single window on its current display so staging cannot change its Space.
+    public let keepWindowInPlace: Bool
 
-    public init(source: StreamSource, preserveDesktopOnHost: String) {
+    public init(source: StreamSource, preserveDesktopOnHost: String? = nil, keepWindowInPlace: Bool = false) {
         self.source = source
         self.preserveDesktopOnHost = preserveDesktopOnHost
+        self.keepWindowInPlace = keepWindowInPlace
     }
 
-    private enum CodingKeys: String, CodingKey { case preserveDesktopOnHost }
+    private enum CodingKeys: String, CodingKey { case preserveDesktopOnHost, keepWindowInPlace }
 
     public init(from decoder: Decoder) throws {
         source = try StreamSource(from: decoder)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         preserveDesktopOnHost = try container.decodeIfPresent(String.self, forKey: .preserveDesktopOnHost)
+        keepWindowInPlace = try container.decodeIfPresent(Bool.self, forKey: .keepWindowInPlace) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
         try source.encode(to: encoder)
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(preserveDesktopOnHost, forKey: .preserveDesktopOnHost)
+        if keepWindowInPlace { try container.encode(true, forKey: .keepWindowInPlace) }
     }
 }
 
