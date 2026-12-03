@@ -140,6 +140,10 @@ final class SharedKeyboardSurface: UIView {
             session = client.connectedAt
             cursor = PadCursor()
             client.onSharedKeyboardInputInvalidated = { [weak self] in self?.cancelInput() }
+            client.onSharedFinderDragConfirmed = { [weak self] in
+                guard let self, self.active, self.model.primary.showsDrag else { return }
+                self.refreshCaps()
+            }
         }
         setActive(active)
         if presentedConfirmation != client.sharedFinderDragConfirmed { refreshCaps() }
@@ -277,7 +281,9 @@ final class SharedKeyboardSurface: UIView {
             button.tintColor = ink
             button.backgroundColor = selected ? UIColor(Palette.accent) : UIColor(special ? Palette.control : Palette.thumbTitleBar)
         }
-        currentClient?.setSharedDragHeld(primary.showsDrag)
+        if (presentedPrimary?.showsDrag ?? false) != primary.showsDrag {
+            currentClient?.setSharedDragHeld(primary.showsDrag)
+        }
         let confirmed = currentClient?.sharedFinderDragConfirmed == true
         if presentedPrimary != primary || presentedConfirmation != confirmed { presentDrag(primary, confirmed: confirmed) }
     }

@@ -275,7 +275,8 @@ final class StreamClient: ObservableObject {
     private var sharedDrag = FinderDrag.Feedback()
     private var sharedDragConnection: NWConnection?
     private var trackpadDragConnection: NWConnection?
-    @Published private(set) var sharedFinderDragConfirmed = false
+    var sharedFinderDragConfirmed: Bool { sharedDrag.confirmed }
+    var onSharedFinderDragConfirmed: (() -> Void)?
     /// An input responder belongs to one editing target on one connection.
     @Published private(set) var editingTargetGeneration = 0
     var onEditingTargetInvalidated: (() -> Void)?
@@ -4169,7 +4170,6 @@ final class StreamClient: ObservableObject {
         let attempt = hostFreshDrag ? UUID() : nil
         sharedDrag.begin(attempt: attempt)
         sharedDragConnection = connection
-        sharedFinderDragConfirmed = false
         renderPointer()
         sendSessionInput(event, finderDragAttempt: attempt)
     }
@@ -4194,7 +4194,6 @@ final class StreamClient: ObservableObject {
         } else {
             sharedDrag.clear()
             sharedDragConnection = nil
-            sharedFinderDragConfirmed = false
         }
         renderPointer()
     }
@@ -4829,8 +4828,8 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async {
                 guard let from, self.connection === from, self.sharedDragConnection === from, self.connected, !self.lockView,
                       self.sharedDrag.confirm(receipt) else { return }
-                self.sharedFinderDragConfirmed = true
                 self.renderPointer()
+                self.onSharedFinderDragConfirmed?()
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 if UIAccessibility.isVoiceOverRunning {
                     UIAccessibility.post(notification: .announcement, argument: "Finder item grabbed")
