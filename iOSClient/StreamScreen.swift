@@ -393,7 +393,7 @@ struct StreamScreen: View {
                 Group {
                     layouts(duo, size: geo.size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden, room: room)
                 }
-                .environment(\.readsCoverSearchResults, isReadingCover(duo, posture: posture))
+                .environment(\.readsCoverSearchResults, isUprightCover(duo, posture: posture))
                 // Under the pairing overlay and the tour nothing takes a touch: not the bar, and
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
                 .allowsHitTesting(!overlayShown && tour == nil)
@@ -403,14 +403,14 @@ struct StreamScreen: View {
                 .onChange(of: (DuoLayout.of(geo.size).isPortrait || inputDeck != nil) && !hidden, initial: true) { _, portrait in
                     client.setPointerLayout(portrait: portrait)
                 }
-                .onChange(of: isReadingCover(duo, posture: posture)) { _, available in
+                .onChange(of: isUprightCover(duo, posture: posture)) { _, available in
                     if !available {
                         client.cancelCoverWindowReading()
                         zoom.resetReading()
                     }
                 }
                 .onChange(of: client.coverReadingReady) { _, windowID in
-                    guard let windowID, isReadingCover(duo, posture: posture) else { return }
+                    guard let windowID, isUprightCover(duo, posture: posture) else { return }
                     // Let a simultaneous source change reset the old crop first.
                     DispatchQueue.main.async {
                         guard client.coverReadingReady == windowID, client.focusedCatalogWindowID == windowID else { return }
@@ -462,7 +462,8 @@ struct StreamScreen: View {
                     // With Larger Picture no thumbnails: the bar card is about Apps, and the cards
                     // upright stand in the picture's whole room, the black under a short picture. The
                     // words follow what this Mac and this device have now (TourFeatures).
-                    let features = tourFeatures(offersLarger: offersLarger)
+                    let features = tourFeatures(offersLarger: offersLarger,
+                                                coverPictureZoom: isUprightCover(duo, posture: posture))
                     let copy = tourCopy(run, layout, keysOnItsSide: posture.onInnerDisplay,
                                         thumbnails: largerKeyboard == nil, features: features)
                     TourOverlay(run: run, copy: copy,
@@ -1442,8 +1443,7 @@ struct StreamScreen: View {
                                 overlay.showSystemKeyboardOnJoin = true
                                 inputDeck = nil
                             }, close: { inputDeck = nil }) {
-                let cover = isReadingCover(duo, posture: posture)
-                deckPicture(size: size, readingCover: showsReading && cover, zoomCover: pictureReady && cover)
+                deckPicture(size: size, uprightCover: isUprightCover(duo, posture: posture))
             }
         } else {
             ordinaryLayout(duo, size: size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden,
@@ -1451,21 +1451,18 @@ struct StreamScreen: View {
         }
     }
 
-    private func deckPicture(size: CGSize, readingCover: Bool, zoomCover: Bool) -> some View {
+    private func deckPicture(size: CGSize, uprightCover: Bool) -> some View {
         VStack(spacing: 0) {
             ZStack(alignment: .bottomTrailing) {
                 liveContentArea(bar: .compact, screen: size, hidden: false, room: .zero, bookPage: nil, forDeck: true)
-                if !readingCover && !zoomCover && !drawerOpen && pictureReady {
-                    StreamReadingButton(client: client, zoom: zoom, overviewOnly: true)
+                if !uprightCover && !drawerOpen && pictureReady {
+                    StreamOverviewButton(client: client, zoom: zoom)
                         .padding(14)
                 }
             }
-            if readingCover || zoomCover {
-                HStack(spacing: 8) {
-                    if zoomCover { CoverPictureZoomButton(zoom: zoom, client: client, enabled: !drawerOpen) }
-                    StreamReadingButton(client: client, zoom: zoom, barWidth: 72, barHeight: 44,
-                                        overviewOnly: !readingCover)
-                }
+            if uprightCover {
+                CoverPictureZoomButton(zoom: zoom, client: client, allowsReading: showsReading,
+                                       enabled: pictureReady && !drawerOpen)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.horizontal, 8)
                 .background(Color.black)
@@ -1507,10 +1504,8 @@ struct StreamScreen: View {
         case .innerPortrait:
             portrait(metrics: .regular, hidden: hidden, room: room, preview: preview)
         case .outerPortrait:
-            let cover = isReadingCover(duo, posture: posture)
             portrait(metrics: DuoLayout.phoneArrangement ? .phone : .compact, largerKeyboard: largerKeyboard,
-                     showsReading: showsReading && cover, showsPictureZoom: pictureReady && cover,
-                     hidden: hidden, room: room, preview: preview)
+                     uprightCover: isUprightCover(duo, posture: posture), hidden: hidden, room: room, preview: preview)
         }
     }
 
@@ -1549,7 +1544,7 @@ struct StreamScreen: View {
     /// that streams. A Mac that refuses this device, or cannot capture, never gets here.
     private var showsReading: Bool { pictureReady && (client.active == .desktop || client.focusedCatalogWindowID != nil) }
 
-    private func isReadingCover(_ layout: DuoLayout, posture: DuoPosture) -> Bool {
+    private func isUprightCover(_ layout: DuoLayout, posture: DuoPosture) -> Bool {
         layout == .outerPortrait && posture.hinge == .closed && DuoLayout.phoneArrangement
     }
 
@@ -1610,14 +1605,15 @@ struct StreamScreen: View {
     /// `offersLarger`, the Settings panel's Larger Picture switch offered here (`body`). The window
     /// list comes before the picture and kind 16 right after it, so a card sees them; a late change
     /// redraws its rows.
-    private func tourFeatures(offersLarger: Bool) -> TourFeatures {
+    private func tourFeatures(offersLarger: Bool, coverPictureZoom: Bool) -> TourFeatures {
         TourFeatures(menus: tourTargets[.menus] != nil,
                      gestures: StreamClient.gesturesOn && (client.hostGestures ?? 0) >= TrackpadGesture.generation,
                      virtualDisplay: client.settings.displayed?.virtualDisplay == true,
                      clipboard: ClipboardPolicy.hostTakes(client.hostClipboard),
                      pasteRightAway: StreamClient.pasteRightAwayOn,
                      sound: client.macHasSound,
-                     largerPicture: offersLarger)
+                     largerPicture: offersLarger,
+                     coverPictureZoom: coverPictureZoom)
     }
 
     #if DEBUG
@@ -1905,7 +1901,7 @@ struct StreamScreen: View {
     /// `largerKeyboard`: Larger Picture's keyboard on a phone (see `body`), nil otherwise. `hidden`, `room`,
     /// `preview`: full screen's, as `landscape`'s.
     private func portrait(metrics: PortraitMetrics, largerKeyboard: CGFloat? = nil,
-                          showsReading: Bool = false, showsPictureZoom: Bool = false, hidden: Bool = false,
+                          uprightCover: Bool = false, hidden: Bool = false,
                           room: CGRect = .zero, preview: Bool = false) -> some View {
         PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
                              keyboardShown: $keyboardShown,
@@ -1922,8 +1918,9 @@ struct StreamScreen: View {
                              takeTour: takeTour,
                              largerKeyboard: largerKeyboard,
                              zoom: zoom,
-                             showsReading: showsReading,
-                             showsPictureZoom: showsPictureZoom,
+                             uprightCover: uprightCover,
+                             allowsCoverReading: showsReading,
+                             pictureReady: pictureReady,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
                              fullScreen: fullScreenRow,
@@ -2333,62 +2330,28 @@ struct BarButton<Content: View>: View {
     }
 }
 
-/// Read and Overview share a button so returning to the full desktop takes one tap during editing.
-struct StreamReadingButton: View {
-    @ObservedObject var client: StreamClient
+/// A cover crop stays zoomed through a fold. The other shared surfaces keep their one-tap way out.
+private struct StreamOverviewButton: View {
+    let client: StreamClient
     @ObservedObject var zoom: StreamZoomModel
-    var barWidth: CGFloat?
-    var barHeight: CGFloat = PhonePortraitLayout.buttonHeight
-    var overviewOnly = false
 
     var body: some View {
-        if !overviewOnly || zoom.zoom.isZoomed { readingControl }
-    }
-
-    private var readingControl: some View {
-        let overview = zoom.zoom.isZoomed
-        let windowFocus = client.focusedCatalogWindowID != nil
-        let label = overview ? "Overview" : (windowFocus ? "Focus" : "Read")
-        let symbol = overview ? "arrow.down.right.and.arrow.up.left" : (windowFocus ? "text.magnifyingglass" : "arrow.up.left.and.arrow.down.right")
-        return Group {
-            if let barWidth {
-                BarButton(open: overview, width: barWidth, height: barHeight,
-                          radius: PortraitMetrics.phone.buttonRadius, accessibilityLabel: label,
-                          action: toggle) {
-                    VStack(spacing: PortraitMetrics.phone.buttonSpacing) {
-                        Image(systemName: symbol)
-                            .font(.system(size: PortraitMetrics.phone.buttonIcon))
-                            .frame(height: PortraitMetrics.phoneIconBox)
-                        Text(label)
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(overview ? Palette.accent : Palette.text)
-                }
-                .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
-            } else {
-                Button(action: toggle) {
-                    Label(label, systemImage: symbol)
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .foregroundStyle(overview ? Palette.accent : Palette.text)
-                        .background(overview ? Palette.controlOpen : Palette.control,
-                                    in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
+        if zoom.zoom.isZoomed {
+            Button {
+                client.cancelCoverWindowReading()
+                zoom.reset()
+            } label: {
+                Label("Overview", systemImage: "arrow.down.right.and.arrow.up.left")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(Palette.accent)
+                    .background(Palette.controlOpen, in: RoundedRectangle(cornerRadius: 12))
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("stream-reading-toggle")
+            .accessibilityHint("Show the whole picture.")
         }
-        .accessibilityIdentifier("stream-reading-toggle")
-        .accessibilityHint(overview ? "Show the whole picture." : (windowFocus ? "Magnify the window near your last tap." : "Magnify the desktop near the pointer."))
-    }
-
-    private func toggle() {
-        client.cancelCoverWindowReading()
-        zoom.toggleReading(video: client.videoSize, logicalSize: client.readingSize,
-                           intent: client.readingIntent, pointer: client.readingPointer,
-                           kind: client.focusedCatalogWindowID != nil ? .window : .desktop)
     }
 }
 
@@ -2470,7 +2433,6 @@ struct TextScaleControl: View {
     var available = true
     /// What VoiceOver hears while Aa cannot be used (the off-console view's own, else `TextScale.unavailableHint`).
     var unavailableHint = TextScale.unavailableHint
-    var usesMacTextLabel = false
 
     var steps: [Double] { TextScale.detents(offered: offered) }
     /// Padding either side of the visible ruler; two detents show each side of the thumb.
@@ -2491,13 +2453,11 @@ struct TextScaleControl: View {
 
     var body: some View {
         VStack(spacing: iconBox == nil ? 2 : iconSpacing) {
-            Group {
-                if usesMacTextLabel { Image(systemName: "macwindow") } else { Text("Aa") }
-            }
-            .font(.system(size: height >= 60 ? 19 : 17, weight: .semibold))
-            .foregroundStyle(Palette.text)
-            .frame(height: iconBox)
-            Text(usesMacTextLabel ? "Mac text" : TextScale.title(at: position))
+            Text("Aa")
+                .font(.system(size: height >= 60 ? 19 : 17, weight: .semibold))
+                .foregroundStyle(Palette.text)
+                .frame(height: iconBox)
+            Text(TextScale.title(at: position))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Palette.barLabel)
                 .lineLimit(1)
@@ -2553,7 +2513,7 @@ struct TextScaleControl: View {
         )
         .onDisappear { open = false }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(usesMacTextLabel ? "Mac text size" : "Text size")
+        .accessibilityLabel("Text size")
         .accessibilityValue(TextScale.spoken(at: position))
         .accessibilityHint(available ? "" : unavailableHint)
         // Always adjustable, so Aa stays one view and one accessibility element when a window starts or

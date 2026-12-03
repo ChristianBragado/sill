@@ -350,27 +350,6 @@ struct PhonePortraitLayout: Equatable {
         return keyboard(for: upright, largerPicture: true, foldable: false) != nil
     }
 
-    /// Keep the local picture controls beside Apps when every button meets the minimum touch
-    /// target. On a narrow cover they stay together in the thumbnails' band.
-    func coverRowButtonWidth(actions: Int) -> CGFloat? {
-        let buttons = Self.split(row1, count: Button.allCases.count + actions, gap: Self.coverRowGap(actions: actions))
-        guard buttons[0].width >= Self.minButtonWidth else { return nil }
-        return buttons[0].width
-    }
-
-    func coverRowRulerStep(actions: Int) -> CGFloat {
-        let buttons = Self.split(row1, count: Button.allCases.count + actions, gap: Self.coverRowGap(actions: actions))
-        return Self.ruler(on: buttons[1 + actions], in: row1).1
-    }
-
-    static func coverRowGap(actions: Int) -> CGFloat { actions == 2 ? 6 : gap }
-
-    func coverActionsInStrip(count: Int, showingMenus: Bool) -> CGRect {
-        let width = CGFloat(count) * menus.width + CGFloat(count - 1) * Self.gap
-        let right = showingMenus ? menus.minX - Self.gap : menus.maxX
-        return CGRect(x: right - width, y: menus.minY, width: width, height: menus.height)
-    }
-
     /// The ruler centred on `aa`, over `row`: as wide as the room between Aa's centre and the row's
     /// leading edge allows, at most `maxRulerStep` a detent.
     private static func ruler(on aa: CGRect, in row: CGRect) -> (CGRect, CGFloat) {

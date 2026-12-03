@@ -186,8 +186,9 @@ struct PortraitStreamScreen: View {
     /// The picture's pinch zoom (StreamScreen's; StreamZoom): not watched here, only by the picture's
     /// own view, so a pinch redraws nothing else.
     let zoom: StreamZoomModel
-    var showsReading = false
-    var showsPictureZoom = false
+    var uprightCover = false
+    var allowsCoverReading = false
+    var pictureReady = false
     /// Full screen (docs/full-screen-plan.md; StreamScreen's `chrome`): nothing but the picture, at `room` (in
     /// this screen's space, which then covers the whole screen), with no margin, corner or rim. The picture's
     /// pane is the same view hidden or not, so it keeps its input view and its frame animates.
@@ -572,27 +573,11 @@ struct PortraitStreamScreen: View {
         }
     }
 
-    private var coverActionCount: Int { (showsPictureZoom ? 1 : 0) + (showsReading ? 1 : 0) }
-
-    @ViewBuilder
-    private func coverActions(width: CGFloat) -> some View {
-        if showsPictureZoom {
-            CoverPictureZoomButton(zoom: zoom, client: client, width: width,
-                                   height: PhonePortraitLayout.buttonHeight,
-                                   enabled: !drawerOpen && !settingsOpen && !scaleOpen)
-        }
-        if showsReading {
-            StreamReadingButton(client: client, zoom: zoom, barWidth: width)
-        }
-    }
-
-    /// The portrait bar, with room for the cover's local actions when touch targets fit. The
-    /// Mac's Aa ruler opens over this row. Larger Picture puts Menus here instead of by the strip.
+    /// The cover uses the second slot for local picture zoom. Elsewhere it keeps the Mac ruler.
+    /// Larger Picture puts Menus here instead of by the strip.
     private func phoneRow1(_ layout: PhonePortraitLayout, menus: Bool) -> some View {
-        let coverWidth = coverActionCount > 0 ? layout.coverRowButtonWidth(actions: coverActionCount) : nil
-        let width = coverWidth ?? (menus ? layout.buttonsBesideMenus : layout.buttons)[PhonePortraitLayout.Button.apps.rawValue].width
-        let gap = coverWidth == nil ? PhonePortraitLayout.gap : PhonePortraitLayout.coverRowGap(actions: coverActionCount)
-        return HStack(spacing: gap) {
+        let width = (menus ? layout.buttonsBesideMenus : layout.buttons)[PhonePortraitLayout.Button.apps.rawValue].width
+        return HStack(spacing: PhonePortraitLayout.gap) {
             appsButton(width: width)
                 .opacity(scaleOpen ? 0 : 1)
                 .allowsHitTesting(!scaleOpen)
@@ -607,23 +592,22 @@ struct PortraitStreamScreen: View {
                     .transition(.opacity)
             }
 
-            if let coverWidth {
-                coverActions(width: coverWidth)
-                    .opacity(scaleOpen ? 0 : 1)
-                    .allowsHitTesting(!scaleOpen)
-                    .accessibilityHidden(scaleOpen)
+            Group {
+                if uprightCover {
+                    CoverPictureZoomButton(zoom: zoom, client: client, allowsReading: allowsCoverReading,
+                                           width: width, height: layout.row1.height,
+                                           enabled: pictureReady && !drawerOpen && !settingsOpen)
+                } else {
+                    TextScaleControl(scale: $textScale, open: $scaleOpen,
+                                     width: width, height: layout.row1.height,
+                                     radius: metrics.buttonRadius,
+                                     pointsPerStep: menus ? layout.rulerStepBesideMenus : layout.rulerStep,
+                                     iconBox: PortraitMetrics.phoneIconBox, iconSpacing: metrics.buttonSpacing,
+                                     offered: client.textScaleOffersOff, available: client.textScaleSelectable,
+                                     unavailableHint: client.textScaleUnavailableHint)
+                }
             }
-
-            TextScaleControl(scale: $textScale, open: $scaleOpen,
-                             width: width, height: layout.row1.height,
-                             radius: metrics.buttonRadius,
-                             pointsPerStep: coverWidth != nil ? layout.coverRowRulerStep(actions: coverActionCount) :
-                                 (menus ? layout.rulerStepBesideMenus : layout.rulerStep),
-                             iconBox: PortraitMetrics.phoneIconBox, iconSpacing: metrics.buttonSpacing,
-                             offered: client.textScaleOffersOff, available: client.textScaleSelectable,
-                             unavailableHint: client.textScaleUnavailableHint,
-                             usesMacTextLabel: showsPictureZoom)
-                .tourTarget(.textSize)
+            .tourTarget(.textSize)
 
             barButton(open: keyboardShown, symbol: "keyboard", label: "Keyboard", width: width,
                       accessibilityLabel: keyboardShown ? "Hide the keyboard" : "Show the keyboard",
@@ -635,7 +619,7 @@ struct PortraitStreamScreen: View {
                 .allowsHitTesting(!scaleOpen)
                 .tourTarget(.keyboard)
 
-            desktopButton(width: width, compact: coverWidth != nil && coverActionCount == 2)
+            desktopButton(width: width)
                 .opacity(scaleOpen ? 0 : 1)
                 .allowsHitTesting(!scaleOpen)
 
@@ -655,17 +639,8 @@ struct PortraitStreamScreen: View {
     private func phoneRow2(_ layout: PhonePortraitLayout) -> some View {
         let menus = client.menus.hasMenus
         let strip = menus ? layout.stripBesideMenus : layout.strip
-        let coverInStrip = coverActionCount > 0 && layout.coverRowButtonWidth(actions: coverActionCount) == nil
-        let coverButtons = coverInStrip ? layout.coverActionsInStrip(count: coverActionCount, showingMenus: menus) : nil
-        let stripWidth = coverButtons.map { max(0, $0.minX - PhonePortraitLayout.gap - strip.minX) } ?? strip.width
         return ZStack(alignment: .topLeading) {
-            windowStrip.frame(width: stripWidth, height: strip.height)
-            if let coverButtons {
-                HStack(spacing: PhonePortraitLayout.gap) {
-                    coverActions(width: layout.menus.width)
-                }
-                .offset(x: coverButtons.minX - layout.strip.minX, y: coverButtons.minY - layout.strip.minY)
-            }
+            windowStrip.frame(width: strip.width, height: strip.height)
             if menus {
                 MacMenuButton(client: client, width: layout.menus.width, height: layout.menus.height,
                               radius: metrics.buttonRadius, iconSize: metrics.buttonIcon, spacing: metrics.buttonSpacing,
@@ -772,7 +747,8 @@ struct PortraitStreamScreen: View {
 
     private var settingsPanel: some View {
         HostSettingsPanel(client: client, close: { setSettings(false, true) }, pairThisDevice: pairThisDevice,
-                          takeTour: takeTour, fullScreen: fullScreen)
+                          takeTour: takeTour, fullScreen: fullScreen,
+                          windowSizing: uprightCover ? $textScale : nil)
     }
 
     /// The drawer's dim: a tap on it closes the drawer instead of clicking the Mac.
@@ -803,10 +779,9 @@ struct PortraitStreamScreen: View {
 
     /// The Desktop on the Mac's stop it shows, and with two stops or more the next at a tap
     /// (DesktopDisplays): "Desktop 2", a dot per stop while the Desktop streams, in each bar's bottom margin.
-    private func desktopButton(width: CGFloat? = nil, compact: Bool = false) -> some View {
+    private func desktopButton(width: CGFloat? = nil) -> some View {
         let desktop = client.desktopButton
-        let label = compact ? (desktop.displayNumber.map(String.init) ?? "Screen") : desktop.label
-        return barButton(open: client.active == .desktop, symbol: "desktopcomputer", label: label, width: width,
+        return barButton(open: client.active == .desktop, symbol: "desktopcomputer", label: desktop.label, width: width,
                          accessibilityLabel: desktop.accessibilityLabel, largeContentLabel: desktop.label,
                          action: { client.tapDesktop() })
             .desktopStops(desktop, inset: metrics.phone ? 1.5 : metrics.buttonHeight >= 58 ? 3.5 : 2.5,

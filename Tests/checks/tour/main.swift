@@ -1052,6 +1052,13 @@ check(texts(words(.bar, L, mac: "Studio")).suffix(2) == ["Keyboard brings up the
       "the Mac's name in the Keyboard rows")
 check(words(.bar, L, features: with { $0.menus = false }).title == "Windows" && texts(words(.bar, L, features: with { $0.menus = false })) == [B1, B3on, B4, B5],
       "no Menus button on screen: no Menus row, and the title Windows")
+let coverFeatures = with { $0.coverPictureZoom = true }
+let barCover = words(.bar, F, device: "iPhone", features: coverFeatures)
+let barCoverVO = words(.bar, F, device: "iPhone", voiceOver: true, features: coverFeatures)
+check(barCover.rows[2].text == "New: Virtual Display is on for Mac mini. Aa magnifies the picture here. Use Resize Mac Window in Settings to resize the selected window.",
+      "the cover tour describes local Aa zoom and Mac window sizing in Settings")
+check(barCoverVO.rows[2].spoken.contains("Picture Zoom magnifies the picture here.") && barCoverVO.hint.contains("Picture Zoom"),
+      "the cover tour uses Aa’s spoken name for VoiceOver")
 check(texts(words(.bar, L, features: with { $0.virtualDisplay = false })) == [B1, B2, B3off, B4, B5], "Virtual Display off: where the switch is, New too")
 check(texts(words(.bar, P, features: with { $0.virtualDisplay = false; $0.menus = false })) == [B1, B3off], "the halves, an older Mac: two rows")
 check(words(.bar, L).rows[2].spans.filter(\.strong).map(\.text) == ["New:", "Virtual Display", "Aa"]

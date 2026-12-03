@@ -196,6 +196,8 @@ struct TourFeatures: Equatable {
     var sound: Bool
     /// The Settings panel offers Larger Picture here: an iPhone without a hinge, where it is larger.
     var largerPicture: Bool
+    /// Aa magnifies the local picture on the upright Duo cover.
+    var coverPictureZoom = false
 }
 
 struct TourCopy: Equatable {
@@ -622,9 +624,16 @@ enum TourPolicy {
             }
             // The Mac setting also applies to older clients that stage a selected window.
             let display = features.virtualDisplay ? " is on for " : " is off for "
-            let textSize = voiceOver
-                ? [strong("Text size"), plain(" adjusts the selected window’s text. Swipe up or down to change it.")]
-                : [strong("Aa"), plain(" adjusts the selected window’s text size.")]
+            let textSize: [TourSpan]
+            if features.coverPictureZoom {
+                let zoomTitle = voiceOver ? "Picture Zoom" : "Aa"
+                textSize = [strong(zoomTitle), plain(" magnifies the picture here. Use "),
+                            strong("Resize Mac Window"), plain(" in Settings to resize the selected window.")]
+            } else {
+                textSize = voiceOver
+                    ? [strong("Text size"), plain(" adjusts the selected window’s text. Swipe up or down to change it.")]
+                    : [strong("Aa"), plain(" adjusts the selected window’s text size.")]
+            }
             rows.append(row("display", [strong("Virtual Display"), plain(display + mac + ". ")] + textSize, new: true))
             // The Keyboard button is the bar's sideways and a phone's upright; the halves' keyboard
             // is a cap, which the laptop card names. A hardware keyboard's keys go to the Mac without
@@ -639,8 +648,10 @@ enum TourPolicy {
             case .portrait: hint = "In the bar below the picture, after Apps."
             case .phone where !thumbnails: hint = features.menus ? "Under the picture, in the row of buttons: Apps, Menus, Aa and Keyboard."
                                                                  : "Under the picture, in the row of buttons: Apps, Aa and Keyboard."
-            case .phone: hint = features.menus ? "Under the picture: Aa and Keyboard in the first row, the windows and Menus in the second."
-                                               : "Under the picture: Aa and Keyboard in the first row, the windows in the second."
+            case .phone:
+                let zoom = features.coverPictureZoom && voiceOver ? "Picture Zoom" : "Aa"
+                hint = features.menus ? "Under the picture: \(zoom) and Keyboard in the first row, the windows and Menus in the second."
+                                     : "Under the picture: \(zoom) and Keyboard in the first row, the windows in the second."
             }
             let title = features.menus ? "Windows and Menus" : "Windows"
             return TourCopy(title: title, subtitle: nil, rows: rows, hint: hint)

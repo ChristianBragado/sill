@@ -46,6 +46,8 @@ struct HostSettingsPanel: View {
     /// Full Screen in This iPad (docs/full-screen-plan.md): the stream screen puts the panel away and hides
     /// its controls; nil where the panel shows no such row.
     var fullScreen: FullScreenRow? = nil
+    /// The cover keeps the host's viewport scale here. Other layouts still offer it in their bars.
+    var windowSizing: Binding<Double?>? = nil
 
     /// Full Screen's row: whether a hide can start now (FullScreenPolicy.hideAllowed, the panel itself not
     /// counted), whether Sill's window covers the screen (FullScreenPolicy.offered: the footnote says why the
@@ -333,6 +335,9 @@ struct HostSettingsPanel: View {
             case .fallback(let reason):
                 Footnote(text: reason, warning: true)
             }
+            if let windowSizing {
+                windowSizingRow(windowSizing)
+            }
             if let state = client.settings.host, let shown = client.settings.displayed {
                 if state.softwareEncoder {
                     // Neither a restart nor a return is promised: hosts before 2026-09-25 keep the
@@ -554,6 +559,34 @@ struct HostSettingsPanel: View {
                 }
             }
             Footnote(text: FullScreenPolicy.Copy.shakeFootnote(device: device))
+        }
+    }
+
+    private func windowSizingRow(_ scale: Binding<Double?>) -> some View {
+        let fitted = client.desktopFitStatus == .active
+        let available = client.textScaleSelectable
+        let offersOff = client.textScaleOffersOff
+        let title = fitted ? "Resize Fitted Desktop" : "Resize Mac Window"
+        let selection = Binding(get: { TextScale.position(of: scale.wrappedValue, offered: offersOff) },
+                                set: { if available { scale.wrappedValue = TextScale.scale(at: $0) } })
+        return Group {
+            Rows {
+                AdaptiveRow(title: title, since: nil) {
+                    Picker(title, selection: selection) {
+                        ForEach(TextScale.detents(offered: offersOff), id: \.self) { size in
+                            Text(TextScale.title(at: size)).tag(size)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                    .disabled(!available)
+                    .accessibilityHint(available ? "" : client.textScaleUnavailableHint)
+                    .accessibilityIdentifier("resize-mac-window")
+                }
+            }
+            Footnote(text: fitted ? "Changes the size of the fitted desktop on the Mac."
+                     : available ? "Changes the size of the selected window on the Mac."
+                     : client.textScaleUnavailableHint)
         }
     }
 
@@ -837,7 +870,7 @@ struct HostSettingsPanel: View {
     /// it gives up, where windows come from instead, that the Mac fits a window to the taller picture
     /// once Aa sets its text size (or on the virtual display), and that a change applies as the panel
     /// closes (StreamScreen's `largerPictureHeld`).
-    static let largerPictureFooter = "Held upright, a window’s picture takes the place of the window thumbnails and reaches down to where the keyboard comes up. The Desktop keeps the thumbnails. Switch windows with Apps: tap an open app again for its next window. To fill the taller picture with a window, set its text size with Aa. A change applies when you close Settings."
+    static let largerPictureFooter = "Held upright, a window’s picture takes the place of the window thumbnails and reaches down to where the keyboard comes up. The Desktop keeps the thumbnails. Switch windows with Apps: tap an open app again for its next window. Use Aa in the toolbar to resize the Mac window to fill the taller picture. A change applies when you close Settings."
 
     /// What each gesture does on the Mac, and what the row does as an accessibility action: its one
     /// gesture, or, for the Spaces, one action each way (natural direction: a swipe left brings the
