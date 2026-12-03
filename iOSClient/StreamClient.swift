@@ -414,9 +414,9 @@ final class StreamClient: ObservableObject {
     /// the Mac's fresh reports), where the Mac's pointer is, the anchor and the pad's re-seeds.
     /// Written on `queue` (and reset on main), read on main; lock-protected.
     private let pointerFeed = PointerFeed()
-    /// Where the sprite's tip goes, a fraction of the video frame, or nil to hide it: the display
-    /// view's `setPointer`, set by `StreamView.wirePointer`. Up to 120 times a second. Main thread.
-    var onPointerChange: ((CGPoint?) -> Void)?
+    /// The sprite's tip as a fraction of the video frame and whether it carries a confirmed file.
+    /// `StreamView.wirePointer` connects this directly to the display view, up to 120 times a second.
+    var onPointerChange: ((CGPoint?, Bool) -> Void)?
     /// A click or a key down can move the Mac's caret. The input view discards its mark and forgets
     /// correction ranges before that event is queued. Typed Return and Tab use the composition fence.
     /// Set by StreamScreen. Main thread.
@@ -4198,6 +4198,26 @@ final class StreamClient: ObservableObject {
         renderPointer()
     }
 
+    @discardableResult
+    private func confirmSharedFinderDrag(_ receipt: FinderDragReceipt) -> Bool {
+        guard connected, !lockView, sharedDrag.confirm(receipt) else { return false }
+        renderPointer()
+        displayView.animateFinderPickup()
+        onSharedFinderDragConfirmed?()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: "Finder item picked up")
+        }
+        return true
+    }
+
+    #if DEBUG
+    func debugConfirmSharedFinderDrag(_ receipt: FinderDragReceipt) -> Bool {
+        guard keyboardCheck != nil, mockDiscovery, connection == nil else { return false }
+        return confirmSharedFinderDrag(receipt)
+    }
+    #endif
+
     private func sendSessionInput(_ event: InputEvent, finderDragAttempt: UUID?) {
         guard !leavingEditingTarget else { return }
         if let connection {
@@ -4205,7 +4225,7 @@ final class StreamClient: ObservableObject {
             return
         }
         #if DEBUG
-        if keyboardCheck != nil { sendInput(event, byPerson: true) }
+        if keyboardCheck != nil { sendInput(event, byPerson: true, finderDragAttempt: finderDragAttempt) }
         #endif
     }
 
@@ -4370,10 +4390,9 @@ final class StreamClient: ObservableObject {
     func renderPointer() {
         presence.follow(pointerFeed.current)
         let now = ProcessInfo.processInfo.systemUptime
-        let dragPoint = sharedDrag.held && presence.streaming && presence.control == .here && presence.origin == .trackpad
+        let heldPointer = sharedDrag.held && presence.streaming && presence.control == .here && presence.origin == .trackpad
             ? presence.own : nil
-        displayView.setDragCue(at: dragPoint, confirmed: sharedDrag.confirmed)
-        onPointerChange?(dragPoint ?? presence.sprite(now: now))
+        onPointerChange?(heldPointer ?? presence.sprite(now: now), sharedDrag.confirmed && heldPointer != nil)
         // Q1's flip: one re-render when the trackpad's pointer is due to go. Never while the linger
         // is off (its end is then nil), and never again once that time has passed.
         lingerRender?.cancel()
@@ -4826,14 +4845,8 @@ final class StreamClient: ObservableObject {
             guard let receipt = Wire.decode(FinderDragReceipt.self, from: data) else { return }
             let from = connection
             DispatchQueue.main.async {
-                guard let from, self.connection === from, self.sharedDragConnection === from, self.connected, !self.lockView,
-                      self.sharedDrag.confirm(receipt) else { return }
-                self.renderPointer()
-                self.onSharedFinderDragConfirmed?()
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                if UIAccessibility.isVoiceOverRunning {
-                    UIAccessibility.post(notification: .announcement, argument: "Finder item grabbed")
-                }
+                guard let from, self.connection === from, self.sharedDragConnection === from else { return }
+                self.confirmSharedFinderDrag(receipt)
             }
         case .audio:
             // The Mac's sound: a format, or packets (StreamClient+Audio, AudioOutput).

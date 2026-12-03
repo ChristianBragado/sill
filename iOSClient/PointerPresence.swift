@@ -1,6 +1,26 @@
 import CoreGraphics
 import Foundation
 
+enum LiftedFinderFile {
+    static let size = CGSize(width: 32, height: 40)
+
+    /// The preview stays next to the drop point, inside the visible part of the picture.
+    /// All dimensions are in displayed points, so zoom changes neither the size nor the gap.
+    static func frame(near hotspot: CGPoint, in picture: CGRect) -> CGRect? {
+        guard !picture.isEmpty,
+              (picture.minX...picture.maxX).contains(hotspot.x),
+              (picture.minY...picture.maxY).contains(hotspot.y) else { return nil }
+        let safe = picture.insetBy(dx: 4, dy: 4)
+        guard safe.height >= size.height else { return nil }
+        let right = hotspot.x + 15
+        let left = hotspot.x - 12 - size.width
+        let x = right + size.width <= safe.maxX ? right : left
+        guard x >= safe.minX, x + size.width <= safe.maxX else { return nil }
+        let y = min(max(hotspot.y + 7, safe.minY), safe.maxY - size.height)
+        return CGRect(origin: CGPoint(x: x, y: y), size: size)
+    }
+}
+
 // The pointer on the device (docs/pointer-visibility-plan.md §7). Noah, 2026-09-25: "When the Mac is
 // controlling the mouse pointer, it should show the real mouse pointer on the desktop on Sill. When
 // Sill is controlling the Mac, continue to hide the real pointer and only render the client side one

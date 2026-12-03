@@ -26,6 +26,25 @@ func presence(_ control: P.Control, mac: CGPoint? = nil, inside: Bool = false, o
 let macAt = pt(0.40, 0.30), ownAt = pt(0.62, 0.55)
 let layouts = [(false, "landscape"), (true, "portrait")]
 
+// The app places the preview in the visible picture's displayed points, even after zoom and crop.
+do {
+    let picture = CGRect(x: 12, y: 40, width: 350, height: 190)
+    let middle = pt(180, 130), next = pt(189, 135)
+    let first = LiftedFinderFile.frame(near: middle, in: picture)
+    let moved = LiftedFinderFile.frame(near: next, in: picture)
+    check(first == CGRect(origin: pt(195, 137), size: LiftedFinderFile.size)
+          && moved == first?.offsetBy(dx: 9, dy: 5), "a lifted file follows the hotspot with a gap")
+    for edge in [pt(picture.minX, picture.minY), pt(picture.maxX, picture.minY),
+                 pt(picture.minX, picture.maxY), pt(picture.maxX, picture.maxY)] {
+        let preview = LiftedFinderFile.frame(near: edge, in: picture)
+        check(preview.map { picture.contains($0) && !$0.contains(edge) } == true,
+              "the file stays inside the visible video and leaves the drop point clear at \(edge)")
+    }
+    check(LiftedFinderFile.frame(near: pt(5, 50), in: picture) == nil
+          && LiftedFinderFile.frame(near: middle, in: .null) == nil,
+          "no preview if the pointer is cropped out or the picture is absent")
+}
+
 // The Mac (or another device) moved it last: the Mac's pointer while it is over the stream, in every
 // layout, whatever drew this device's own pointer before.
 for (portrait, layout) in layouts {

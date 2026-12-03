@@ -18,13 +18,14 @@ struct SharedKeyboardView: UIViewRepresentable {
 struct PracticeKeyboardView: UIViewRepresentable {
     let anchor: CGPoint
     let reseed: Int
+    var confirmed = false
     let onInput: (InputEvent) -> Void
     @Environment(\.scenePhase) private var scenePhase
 
     func makeUIView(context: Context) -> SharedKeyboardSurface { SharedKeyboardSurface() }
 
     func updateUIView(_ view: SharedKeyboardSurface, context: Context) {
-        view.bindPractice(anchor: anchor, reseed: reseed, active: scenePhase == .active, onInput: onInput)
+        view.bindPractice(anchor: anchor, reseed: reseed, active: scenePhase == .active, confirmed: confirmed, onInput: onInput)
     }
 
     static func dismantleUIView(_ view: SharedKeyboardSurface, coordinator: ()) { view.endPractice() }
@@ -66,6 +67,7 @@ final class SharedKeyboardSurface: UIView {
     private struct PracticeDestination {
         var anchor: CGPoint
         let reseed: Int
+        let confirmed: Bool
         let send: (InputEvent) -> Void
     }
 
@@ -113,11 +115,8 @@ final class SharedKeyboardSurface: UIView {
         dragBadge.accessibilityIdentifier = "shared-drag-status"
         dragBadge.isAccessibilityElement = true
         dragBadge.accessibilityTraits = .staticText
-        dragBadge.backgroundColor = UIColor(Palette.controlOpen)
         dragBadge.layer.borderWidth = 1
-        dragBadge.layer.borderColor = UIColor(Palette.accent).withAlphaComponent(0.65).cgColor
         dragIcon.contentMode = .scaleAspectFit
-        dragIcon.tintColor = UIColor(Palette.accent)
         dragBadge.addSubview(dragIcon)
         dragLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13, weight: .semibold))
         dragLabel.adjustsFontForContentSizeCategory = true
@@ -146,22 +145,27 @@ final class SharedKeyboardSurface: UIView {
             }
         }
         setActive(active)
-        if presentedConfirmation != client.sharedFinderDragConfirmed { refreshCaps() }
+        if presentedConfirmation != (model.primary.showsDrag && client.sharedFinderDragConfirmed) { refreshCaps() }
         #if DEBUG
         if active { client.keyboardCheck?.start(on: self, client: client) }
         #endif
     }
 
-    func bindPractice(anchor: CGPoint, reseed: Int, active: Bool, onInput: @escaping (InputEvent) -> Void) {
-        if let practice, practice.reseed != reseed {
+    func bindPractice(anchor: CGPoint, reseed: Int, active: Bool, confirmed: Bool = false, onInput: @escaping (InputEvent) -> Void) {
+        let reset = practice?.reseed != reseed
+        let pickedUp = practice?.confirmed == false && confirmed
+        practice = PracticeDestination(anchor: anchor, reseed: reseed, confirmed: confirmed, send: onInput)
+        if reset {
             // A reset has already discarded the preceding lesson's input.
             model = SharedKeyboardGestures()
             ids.removeAll()
             held = []
-            refreshCaps()
         }
-        practice = PracticeDestination(anchor: anchor, reseed: reseed, send: onInput)
         setActive(active)
+        if reset || presentedConfirmation != (model.primary.showsDrag && dragConfirmed) { refreshCaps() }
+        if pickedUp, model.primary.showsDrag, UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: "File picked up")
+        }
     }
 
     func endPractice() {
@@ -250,6 +254,7 @@ final class SharedKeyboardSurface: UIView {
     private func refreshCaps() {
         let shift = held.contains(.shift)
         let primary = model.primary
+        let confirmed = primary.showsDrag && dragConfirmed
         let highlights = model.highlighted
         for cap in rows.joined() {
             guard let button = buttons[cap.target] else { continue }
@@ -267,7 +272,7 @@ final class SharedKeyboardSurface: UIView {
             case .primary:
                 selected = primary == .pressed || primary == .dragging
             case .drag:
-                if primary == .latched { title = "Drop"; selected = true }
+                if primary == .latched { title = confirmed ? "Drop" : "Release"; selected = confirmed }
             case .secondary where primary.showsDrag:
                 title = "Cancel"
                 selected = highlights.contains(.cancel)
@@ -284,28 +289,35 @@ final class SharedKeyboardSurface: UIView {
         if (presentedPrimary?.showsDrag ?? false) != primary.showsDrag {
             currentClient?.setSharedDragHeld(primary.showsDrag)
         }
-        let confirmed = currentClient?.sharedFinderDragConfirmed == true
         if presentedPrimary != primary || presentedConfirmation != confirmed { presentDrag(primary, confirmed: confirmed) }
     }
+
+    private var dragConfirmed: Bool { practice?.confirmed ?? (currentClient?.sharedFinderDragConfirmed == true) }
 
     private func presentDrag(_ primary: SharedKeyboardGestures.Primary, confirmed: Bool) {
         presentedPrimary = primary
         presentedConfirmation = confirmed
         let dragging = primary.showsDrag
         let latched = primary == .latched
-        let state = practice != nil ? "Dragging" : confirmed ? "Item grabbed" : "Mouse held"
+        let state = confirmed ? "File picked up" : "Mouse held"
+        let release = confirmed ? "Drop" : "Release"
         hint.isHidden = dragging
         dragBadge.isHidden = !dragging
-        dragIcon.image = UIImage(systemName: confirmed ? "checkmark.circle.fill" : "lock.fill")
+        let tint = UIColor(confirmed ? Palette.accent : Palette.muted)
+        dragBadge.backgroundColor = UIColor(confirmed ? Palette.controlOpen : Palette.control)
+        dragBadge.layer.borderColor = tint.withAlphaComponent(confirmed ? 0.65 : 0.35).cgColor
+        dragIcon.image = UIImage(systemName: confirmed ? "doc.fill" : "lock.fill")
+        dragIcon.tintColor = tint
         dragLabel.text = latched ? "\(state) · Slide on the keys" : "\(state) · Release Click to end"
-        dragBadge.accessibilityLabel = latched ? "\(state). Slide on the keys, drop or cancel." : "\(state). Release Click to end."
+        dragBadge.accessibilityLabel = latched ? "\(state). Slide on the keys. Use \(release) or Cancel." : "\(state). Release Click to end."
 
         buttons[.primary]?.accessibilityValue = dragging ? state : nil
         buttons[.primary]?.accessibilityHint = latched ? "Use the pointer actions to move while dragging." : "Hold while sliding another finger to drag."
-        buttons[.primary]?.accessibilityCustomActions = pointerActions()
-        buttons[.drag]?.accessibilityLabel = latched ? "Drop" : "Drag"
+        buttons[.primary]?.accessibilityCustomActions = pointerActions(release: release)
+        buttons[.drag]?.accessibilityLabel = latched ? release : "Drag"
         buttons[.drag]?.accessibilityTraits = primary.isDown && !latched ? [.button, .notEnabled] : .button
-        buttons[.drag]?.accessibilityHint = latched ? "Release the Mac mouse button." : "Hold the Mac mouse button so you can drag with one finger."
+        buttons[.drag]?.accessibilityHint = latched ? (confirmed ? "Drop at the pointer." : "Release the Mac mouse button.")
+            : "Hold the Mac mouse button so you can drag with one finger."
         buttons[.secondary]?.accessibilityLabel = dragging ? "Cancel drag" : "Secondary click"
         buttons[.secondary]?.accessibilityCustomActions = primary.isDown ? [] : [
             .init(name: "Scroll up") { [weak self] _ in self?.accessScroll(-1) ?? false },
@@ -523,15 +535,16 @@ final class SharedKeyboardSurface: UIView {
         guard active, hasDestination else { return false }
         adoptAnchor()
         let previous = model.primary
+        let wasConfirmed = dragConfirmed
         let action = target == .secondary && previous.showsDrag ? .cancel : target
         let events = model.activate(action)
         apply(events)
         refreshCaps()
         if UIAccessibility.isVoiceOverRunning && previous != model.primary {
             let message = switch (previous, model.primary) {
-            case (_, .latched): practice != nil ? "Dragging" : "Mouse held"
+            case (_, .latched): "Mouse held"
             case (_, .idle) where action == .cancel: "Drag canceled"
-            case (.latched, .idle): practice != nil ? "Dropped" : "Mouse released"
+            case (.latched, .idle): wasConfirmed ? "Dropped" : "Mouse released"
             default: ""
             }
             if !message.isEmpty { UIAccessibility.post(notification: .announcement, argument: message) }
@@ -539,10 +552,10 @@ final class SharedKeyboardSurface: UIView {
         return !events.isEmpty
     }
 
-    private func pointerActions() -> [UIAccessibilityCustomAction] {
+    private func pointerActions(release: String) -> [UIAccessibilityCustomAction] {
         var actions: [UIAccessibilityCustomAction] = []
         if model.primary == .idle || model.primary == .latched {
-            actions.append(.init(name: model.primary == .latched ? "Drop" : "Start drag") { [weak self] _ in
+            actions.append(.init(name: model.primary == .latched ? release : "Start drag") { [weak self] _ in
                 self?.activate(.drag) ?? false
             })
         }

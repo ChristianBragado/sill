@@ -58,21 +58,13 @@ final class HEVCDisplayView: UIView {
     // trip behind, which is where the Mac's cursor in the video would be. All of it main thread.
 
     private let cursorLayer = HEVCDisplayView.makeCursorLayer()
-    private let dragCueLayer: CAShapeLayer = {
-        let ring = CAShapeLayer()
-        ring.bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
-        ring.path = UIBezierPath(ovalIn: ring.bounds.insetBy(dx: 3, dy: 3)).cgPath
-        ring.shadowPath = ring.path
-        ring.shadowColor = UIColor.black.cgColor
-        ring.shadowOpacity = 0.75
-        ring.shadowRadius = 2
-        ring.shadowOffset = .zero
-        ring.zPosition = HEVCDisplayView.cursorZ - 1
-        ring.isHidden = true
-        return ring
+    private let liftedFileLayer: CALayer = {
+        let preview = HEVCDisplayView.makeLiftedFileLayer()
+        preview.zPosition = HEVCDisplayView.cursorZ - 1
+        preview.isHidden = true
+        return preview
     }()
-    private var dragCuePoint: CGPoint?
-    private var dragCueConfirmed: Bool?
+    private var carryingFinderItem = false
     /// Where the sprite's tip is, a fraction of the video frame, or nil when hidden: what
     /// `StreamClient.renderPointer` last handed over.
     private var pointer: CGPoint?
@@ -110,7 +102,7 @@ final class HEVCDisplayView: UIView {
         // before the picture, UIKit's hit test on the bar's buttons found this view at 5× (-SillHitTest).
         isUserInteractionEnabled = false
         displayLayer.videoGravity = .resizeAspect
-        layer.addSublayer(dragCueLayer)
+        layer.addSublayer(liftedFileLayer)
         layer.addSublayer(cursorLayer)
         observeLayer()
     }
@@ -196,12 +188,26 @@ final class HEVCDisplayView: UIView {
     /// Shows the sprite at `p` (a fraction of the video frame) or hides it (nil): the Mac's pointer
     /// or this device's own, whichever `StreamClient.renderPointer` says. Up to 120 times a second.
     /// Main thread.
-    func setPointer(_ p: CGPoint?) {
+    func setPointer(_ p: CGPoint?, carryingFinderItem: Bool) {
+        if self.carryingFinderItem && !carryingFinderItem { liftedFileLayer.removeAnimation(forKey: "pickup") }
+        self.carryingFinderItem = carryingFinderItem
         pointer = p
         placeCursor()
     }
 
+    func animateFinderPickup() {
+        guard !liftedFileLayer.isHidden, !UIAccessibility.isReduceMotionEnabled else { return }
+        let lift = CABasicAnimation(keyPath: "opacity")
+        lift.fromValue = 0.4
+        lift.toValue = liftedFileLayer.opacity
+        lift.duration = 0.16
+        lift.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        liftedFileLayer.add(lift, forKey: "pickup")
+    }
+
     #if DEBUG
+    var debugLiftedFileFrame: CGRect? { liftedFileLayer.isHidden ? nil : liftedFileLayer.frame }
+
     /// The layout harness (`-SillPointer`): the frame size the sprite needs, as the host's parameter
     /// sets would give it, for a mock that never streams; and a dim rectangle where that frame is
     /// drawn, so a photo shows what the sprite points into (the mock's picture is black).
@@ -210,7 +216,7 @@ final class HEVCDisplayView: UIView {
         if debugFrame == nil {
             let frame = CALayer()
             frame.backgroundColor = UIColor(white: 0.16, alpha: 1).cgColor
-            frame.zPosition = Self.cursorZ - 1
+            frame.zPosition = Self.cursorZ - 2
             layer.addSublayer(frame)
             debugFrame = frame
         }
@@ -249,23 +255,6 @@ final class HEVCDisplayView: UIView {
         placeCursor()
     }
 
-    func setDragCue(at point: CGPoint?, confirmed: Bool) {
-        guard point != dragCuePoint || (point != nil && confirmed != dragCueConfirmed) else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        dragCuePoint = point
-        if dragCueConfirmed != confirmed {
-            dragCueConfirmed = confirmed
-            let blue = UIColor(Palette.accent)
-            dragCueLayer.fillColor = confirmed ? blue.withAlphaComponent(0.38).cgColor : UIColor.black.withAlphaComponent(0.33).cgColor
-            dragCueLayer.strokeColor = confirmed ? blue.cgColor : UIColor.white.cgColor
-            dragCueLayer.lineWidth = confirmed ? 3 : 2
-            dragCueLayer.lineDashPattern = confirmed ? nil : [3, 3]
-        }
-        placeCursor()
-        CATransaction.commit()
-    }
-
     /// Puts the sprite's tip on the pointer inside the letterboxed video rect, or hides it when
     /// there is no pointer or no video yet. Never animated: an implicit 0.25 s action on a
     /// standalone layer is exactly the lag the sprite exists to remove. Main thread.
@@ -274,21 +263,81 @@ final class HEVCDisplayView: UIView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let rect = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
+        guard let pointer, !rect.isEmpty else {
+            cursorLayer.isHidden = true
+            liftedFileLayer.isHidden = true
+            return
+        }
+        let x = min(max(pointer.x, 0), 1), y = min(max(pointer.y, 0), 1)
+        let hotspot = CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
         let unscale = 1 / max(StreamZoom.minScale, zoom.scale)
         let transform = zoom.isZoomed ? CGAffineTransform(scaleX: unscale, y: unscale) : .identity
-        func place(_ sprite: CALayer, at point: CGPoint?) {
-            guard let point, rect.width > 0, rect.height > 0 else {
-                sprite.isHidden = true
-                return
-            }
-            let x = min(max(point.x, 0), 1), y = min(max(point.y, 0), 1)
-            sprite.position = CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
-            // About the anchor, so the tip and the ring stay on the same point.
-            sprite.setAffineTransform(transform)
-            sprite.isHidden = false
+        cursorLayer.position = hotspot
+        cursorLayer.setAffineTransform(transform)
+        cursorLayer.isHidden = false
+
+        guard carryingFinderItem else { liftedFileLayer.isHidden = true; return }
+        let shownHotspot = zoom.zoomedPoint(hotspot, in: bounds.size)
+        let shownPicture = CGRect(origin: zoom.zoomedPoint(rect.origin, in: bounds.size),
+                                  size: CGSize(width: rect.width * zoom.scale, height: rect.height * zoom.scale))
+        guard let preview = LiftedFinderFile.frame(near: shownHotspot, in: shownPicture.intersection(bounds)) else {
+            liftedFileLayer.isHidden = true
+            return
         }
-        place(dragCueLayer, at: dragCuePoint)
-        place(cursorLayer, at: pointer)
+        liftedFileLayer.position = zoom.unzoomedPoint(preview.origin, in: bounds.size)
+        liftedFileLayer.setAffineTransform(transform)
+        liftedFileLayer.isHidden = false
+    }
+
+    /// One generic lifted document. The receipt only confirms that Finder started a file drag.
+    static func makeLiftedFileLayer() -> CALayer {
+        let preview = CALayer()
+        preview.bounds.size = LiftedFinderFile.size
+        preview.anchorPoint = .zero
+        preview.opacity = 0.92
+
+        let outline = CGMutablePath()
+        outline.addLines(between: [CGPoint(x: 5, y: 2), CGPoint(x: 20, y: 2), CGPoint(x: 29, y: 11), CGPoint(x: 29, y: 34)])
+        outline.addQuadCurve(to: CGPoint(x: 27, y: 36), control: CGPoint(x: 29, y: 36))
+        outline.addLine(to: CGPoint(x: 5, y: 36))
+        outline.addQuadCurve(to: CGPoint(x: 3, y: 34), control: CGPoint(x: 3, y: 36))
+        outline.addLine(to: CGPoint(x: 3, y: 4))
+        outline.addQuadCurve(to: CGPoint(x: 5, y: 2), control: CGPoint(x: 3, y: 2))
+        outline.closeSubpath()
+        let paper = CAShapeLayer()
+        paper.frame = preview.bounds
+        paper.path = outline
+        paper.fillColor = UIColor.white.cgColor
+        paper.strokeColor = UIColor(white: 0.12, alpha: 0.5).cgColor
+        paper.shadowPath = outline
+        paper.shadowColor = UIColor.black.cgColor
+        paper.shadowOpacity = 0.38
+        paper.shadowOffset = CGSize(width: 0, height: 2)
+        paper.shadowRadius = 2.5
+        preview.addSublayer(paper)
+
+        let foldedCorner = CGMutablePath()
+        foldedCorner.addLines(between: [CGPoint(x: 20, y: 2), CGPoint(x: 20, y: 11), CGPoint(x: 29, y: 11)])
+        foldedCorner.closeSubpath()
+        let fold = CAShapeLayer()
+        fold.frame = preview.bounds
+        fold.path = foldedCorner
+        fold.fillColor = UIColor(Palette.accent).cgColor
+        preview.addSublayer(fold)
+
+        let marks = CGMutablePath()
+        for (y, end) in [(17, 23), (23, 23), (29, 18)] {
+            marks.move(to: CGPoint(x: 9, y: y))
+            marks.addLine(to: CGPoint(x: end, y: y))
+        }
+        let lines = CAShapeLayer()
+        lines.frame = preview.bounds
+        lines.path = marks
+        lines.strokeColor = UIColor(red: 0.26, green: 0.36, blue: 0.62, alpha: 1).cgColor
+        lines.lineWidth = 1.5
+        lines.lineCap = .round
+        preview.addSublayer(lines)
+        return preview
     }
 
     /// A macOS-style arrow, about 20 pt tall: white, 1 pt black outline, a soft shadow. Its tip is
@@ -575,7 +624,7 @@ struct StreamView: UIViewRepresentable {
         let client = self.client
         client.onCursorShapeChange = { [weak view] shape in view?.setCursorShape(shape) }
         view.setCursorShape(client.cursorShape)
-        client.onPointerChange = { [weak view] p in view?.setPointer(p) }
+        client.onPointerChange = { [weak view] p, lifted in view?.setPointer(p, carryingFinderItem: lifted) }
         // A new frame size (another source, an Aa resize) changes what a fraction means: this
         // device's own pointer, while it shows, starts again in the middle and the Mac's goes there
         // too (after the tour, while one shows: `pointerFrameChanged`); the Mac's arrow follows the
