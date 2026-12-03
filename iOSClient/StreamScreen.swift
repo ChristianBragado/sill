@@ -1461,16 +1461,14 @@ struct StreamScreen: View {
                 }
             }
             if uprightCover {
-                HStack {
-                    Spacer(minLength: 0)
-                    CoverPictureZoomButton(zoom: zoom, client: client, allowsReading: showsReading,
-                                           enabled: pictureReady && !drawerOpen)
-                }
-                .padding(.horizontal, 8)
-                .background(Color.black)
-                .opacity(drawerOpen ? 0 : 1)
-                .allowsHitTesting(!drawerOpen)
-                .accessibilityHidden(drawerOpen)
+                Color.black.frame(height: 44)
+                    .overlay(alignment: .trailing) {
+                        if !drawerOpen {
+                            CoverPictureZoomButton(zoom: zoom, client: client, allowsReading: showsReading,
+                                                   enabled: pictureReady)
+                                .padding(.trailing, 8)
+                        }
+                    }
             }
         }
     }
