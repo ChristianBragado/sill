@@ -1463,7 +1463,8 @@ struct StreamScreen: View {
             if readingCover || zoomCover {
                 HStack(spacing: 8) {
                     if zoomCover { CoverPictureZoomButton(zoom: zoom, client: client, enabled: !drawerOpen) }
-                    StreamReadingButton(client: client, zoom: zoom, overviewOnly: !readingCover)
+                    StreamReadingButton(client: client, zoom: zoom, barWidth: 72, barHeight: 44,
+                                        overviewOnly: !readingCover)
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.horizontal, 8)
@@ -2337,6 +2338,7 @@ struct StreamReadingButton: View {
     @ObservedObject var client: StreamClient
     @ObservedObject var zoom: StreamZoomModel
     var barWidth: CGFloat?
+    var barHeight: CGFloat = PhonePortraitLayout.buttonHeight
     var overviewOnly = false
 
     var body: some View {
@@ -2350,7 +2352,7 @@ struct StreamReadingButton: View {
         let symbol = overview ? "arrow.down.right.and.arrow.up.left" : (windowFocus ? "text.magnifyingglass" : "arrow.up.left.and.arrow.down.right")
         return Group {
             if let barWidth {
-                BarButton(open: overview, width: barWidth, height: PhonePortraitLayout.buttonHeight,
+                BarButton(open: overview, width: barWidth, height: barHeight,
                           radius: PortraitMetrics.phone.buttonRadius, accessibilityLabel: label,
                           action: toggle) {
                     VStack(spacing: PortraitMetrics.phone.buttonSpacing) {

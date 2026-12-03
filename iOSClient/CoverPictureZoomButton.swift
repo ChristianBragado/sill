@@ -48,17 +48,24 @@ struct CoverPictureZoomButton: View {
     private var levels: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Picture Zoom")
+                Text(dynamicType.isAccessibilitySize ? "Zoom" : "Picture Zoom")
                     .font(.headline)
+                    .accessibilityLabel("Picture Zoom")
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 Button { showsLevels = false } label: {
-                    Text("Done")
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(Palette.accent)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                    Group {
+                        if dynamicType.isAccessibilitySize {
+                            Image(systemName: "xmark").font(.system(size: 22, weight: .semibold))
+                        } else {
+                            Text("Done").font(.callout.weight(.semibold))
+                        }
+                    }
+                    .foregroundStyle(Palette.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
+                .accessibilityLabel("Done")
                 .accessibilityIdentifier("cover-picture-zoom-done")
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 44), spacing: 8),
