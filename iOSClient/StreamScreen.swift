@@ -2304,7 +2304,7 @@ struct BarButton<Content: View>: View {
 
 /// Read and Overview share a button so returning to the full desktop takes one tap during editing.
 struct StreamReadingButton: View {
-    let client: StreamClient
+    @ObservedObject var client: StreamClient
     @ObservedObject var zoom: StreamZoomModel
     var barWidth: CGFloat?
     var overviewOnly = false
