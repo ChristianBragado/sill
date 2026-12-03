@@ -2095,7 +2095,7 @@ package final class StreamCoordinator {
         pendingLaunch = nil
         if WindowSizer.raise(element) { Stats.shared.bump("win.raised") }
         guard canActOnCatalogPick(from: connection) else { return }
-        WindowSizer.makeKey(element)
+        WindowSizer.makeKey(element, pid: pid)
         menuTargetChanged()
     }
 
@@ -2234,6 +2234,7 @@ package final class StreamCoordinator {
         // Mac is locked, and nobody's gesture goes then (LockPolicy).
         let dropped = heldInput
         heldInput = []; holdUntil = 0
+        keyboardBlockedBySibling = false
         for item in dropped {
             switch item {
             case .input(let event, _, let device):
@@ -2806,6 +2807,8 @@ package final class StreamCoordinator {
     private var missingPolls = 0
     private var lastRaiseCheck: CFAbsoluteTime = 0
     private var lastActivationAt: CFAbsoluteTime = 0
+    /// A confirmed same-app sibling would receive keyboard input. A later focus check clears this.
+    private var keyboardBlockedBySibling = false
     /// Input held for an activation, replayed in order once the app is up, each with the device that
     /// sent it (its keys are its own, KeyStrokes); a gesture's chord that arrives meanwhile waits
     /// behind it, so a click just before the gesture lands first. A device the Mac no longer serves, or
@@ -2822,6 +2825,18 @@ package final class StreamCoordinator {
     private func deliver(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
         // Queue while holding, and while anything is still queued, so order is never inverted.
         if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { heldInput.append(.input(event, rect, device)); return }
+        applyInput(event, in: rect, from: device)
+    }
+
+    private func applyInput(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
+        if keyboardBlockedBySibling, !lockReading.locked {
+            switch event {
+            case .key(_, true, _), .text:
+                Stats.shared.bump("in.wrongWindow")
+                return
+            default: break
+            }
+        }
         logClick(event, in: rect)
         injector.apply(event, in: rect, from: device)
     }
@@ -2840,7 +2855,7 @@ package final class StreamCoordinator {
                     else { Stats.shared.bump(gone(device) ? "in.revoked" : "in.locked") }
                     continue
                 }
-                logClick(event, in: rect); injector.apply(event, in: rect, from: device)
+                applyInput(event, in: rect, from: device)
             case .chord(let keyCode, let flags, let device):
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
                 if !lockAllowed.gestures { Stats.shared.bump("in.locked"); continue }   // no gesture at a locked Mac
@@ -2915,7 +2930,7 @@ package final class StreamCoordinator {
     /// rectangle cannot be read: the repeat stops), held while input waits for an app's activation (a
     /// repeat must not go out ahead of it), else on the source.
     private func keyRepeatLanding() -> KeyRepeat.Landing {
-        guard currentSourceRect() != nil else { return .nowhere }
+        guard currentSourceRect() != nil, !keyboardBlockedBySibling else { return .nowhere }
         if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { return .held }
         return .lands
     }
@@ -2926,7 +2941,7 @@ package final class StreamCoordinator {
         // the old one here would put it back in front of the pick (a flick's momentum scroll keeps
         // arriving through a tap on the switcher). The event itself is still delivered, so no
         // key-up or button-up goes missing.
-        guard !switching, case .window(let id) = active else { return }
+        guard !switching, lockAllowed.actsOnWindows, case .window(let id) = active else { return }
         // Scroll routes to the window under the cursor whatever the active app is: it only needs
         // uncovering (regular path). Clicks, keys and text need the app active and the window key.
         let needsFocus: Bool
@@ -2941,7 +2956,9 @@ package final class StreamCoordinator {
         guard now - lastRaiseCheck > 0.5 else { return }     // a burst of keys or scroll ticks is one check
         lastRaiseCheck = now
         let staged = virtualDisplay && stage.isStaged
-        guard let pid = staged ? stage.placement?.pid : catalog.window(id: id)?.owningApplication?.processID else { return }
+        let window = catalog.window(id: id)
+        let owner = streamedPID.flatMap { $0.window == id ? $0.pid : nil }
+        guard let pid = staged ? stage.placement?.pid : owner ?? window?.owningApplication?.processID else { return }
         // `NSWorkspace.frontmostApplication` is stale in a process without an AppKit run loop
         // (measured: it named an app that had not been active for minutes), so it is only used
         // under that loop (the app; the CLI's --virtual-display). Otherwise the active app is read
@@ -2954,7 +2971,11 @@ package final class StreamCoordinator {
         // move it off, then the click lands.
         if staged, covered { stage.evictForeignWindows() }
         let notActive = needsFocus && Self.activePID(trustAppKit: appKitLoop) != pid
-        guard notActive || covered else { return }
+        if needsFocus, !notActive, let focused = desktopStage.windows.focusedWindowID(pid: pid) {
+            keyboardBlockedBySibling = focused != id
+        }
+        let siblingFocused = needsFocus && keyboardBlockedBySibling
+        guard notActive || siblingFocused || covered, lockAllowed.actsOnWindows else { return }
         // A failed activation must not stall every later interaction: one attempt per 2 s.
         guard now - lastActivationAt > 2 else { return }
         lastActivationAt = now
@@ -2964,26 +2985,30 @@ package final class StreamCoordinator {
         // The streamed window must also be the app's key window, or its first click only makes it
         // key (acceptsFirstMouse is false for most controls). Raising lifts it above the cover.
         // One window lookup serves both.
-        if answered {
+        if answered, lockAllowed.actsOnWindows {
             if staged, let element = stage.placement?.element {
-                if needsFocus { WindowSizer.makeKey(element) }
-            } else if let w = catalog.window(id: id), let element = sizer.element(for: w) {
-                if needsFocus { WindowSizer.makeKey(element) }
-                if covered, WindowSizer.raise(element) { Stats.shared.bump("win.raised") }
+                if needsFocus { WindowSizer.makeKey(element, pid: pid) }
+            } else if let window, window.owningApplication?.processID == pid,
+                      let element = sizer.element(for: window), lockAllowed.actsOnWindows {
+                if (covered || siblingFocused), WindowSizer.raise(element) { Stats.shared.bump("win.raised") }
+                if needsFocus { WindowSizer.makeKey(element, pid: pid) }
             }
         }
-        holdUntil = now + Self.activationTimeout
+        let attempt = captureAttempt
+        let deadline = CFAbsoluteTimeGetCurrent() + Self.activationTimeout
+        holdUntil = deadline
         Task { @MainActor in
-            // Replay as soon as our window is the one under the click (usually 50–200 ms), or at
-            // the timeout. On the virtual display nothing can cover it: wait for activation only.
-            let deadline = CFAbsoluteTimeGetCurrent() + Self.activationTimeout
-            while CFAbsoluteTimeGetCurrent() < deadline {
+            // Wait for the actual window, even if the app's frontmost status never changed.
+            while self.captureAttempt == attempt, self.lockAllowed.actsOnWindows, CFAbsoluteTimeGetCurrent() < deadline {
                 let active = Self.activePID(trustAppKit: self.appKitLoop) == pid
-                let onTop = staged || point.flatMap { Self.topmostWindow(at: $0) }?.pid == pid
-                if active && onTop { break }
-                try? await Task.sleep(for: .milliseconds(20))
+                let onTop = staged || (point.map { Self.topmostWindow(at: $0)?.id == id } ?? true)
+                if active, needsFocus, let focused = self.desktopStage.windows.focusedWindowID(pid: pid) {
+                    self.keyboardBlockedBySibling = focused != id
+                }
+                if active && onTop && (!needsFocus || !self.keyboardBlockedBySibling) { break }
+                try? await Task.sleep(for: .milliseconds(60))
             }
-            self.releaseHeldInput()
+            if self.captureAttempt == attempt { self.releaseHeldInput() }
         }
     }
 
@@ -2995,14 +3020,15 @@ package final class StreamCoordinator {
     /// debugger pause) holds every device's input and the catalog for a second per call: raise
     /// and key share one window lookup, and none is made once the activation ran into its timeout.
     private func activateAndRaise(window w: SCWindow) {
-        guard let pid = w.owningApplication?.processID else { return }
-        guard activate(pid: pid) else {
+        guard !synthetic, let pid = w.owningApplication?.processID,
+              let element = sizer.element(for: w), lockAllowed.actsOnWindows else { return }
+        guard Self.activePID(trustAppKit: appKitLoop) == pid || activate(pid: pid) else {
             print("\(w.owningApplication?.applicationName ?? "?") is not answering Accessibility; its window is not raised.")
             return
         }
-        guard let element = sizer.element(for: w) else { return }
+        guard lockAllowed.actsOnWindows else { return }
         if WindowSizer.raise(element) { Stats.shared.bump("win.raised") }
-        WindowSizer.makeKey(element)
+        WindowSizer.makeKey(element, pid: pid)
     }
 
     /// Makes `pid` the active app, through Accessibility only: synchronous, and it touches only this
@@ -3234,7 +3260,7 @@ package final class StreamCoordinator {
     /// already, and a synthetic host's hook is never activated: true at once for both and for
     /// nothing. During a switch (`active` still names the old source) nothing is activated.
     private func focusForMenus() async -> Bool {
-        guard case .window(let id) = active else { return true }
+        guard !synthetic, case .window(let id) = active else { return true }
         let staged = virtualDisplay && stage.isStaged
         guard let pid = staged ? stage.placement?.pid : catalog.window(id: id)?.owningApplication?.processID else { return false }
         let frontmost = Self.activePID(trustAppKit: appKitLoop) == pid
@@ -3249,9 +3275,9 @@ package final class StreamCoordinator {
         // An app that let the activation run into its timeout gets no more AX calls from here.
         guard answered else { return false }
         if staged, let element = stage.placement?.element {
-            WindowSizer.makeKey(element)
+            WindowSizer.makeKey(element, pid: pid)
         } else if let w = catalog.window(id: id), let element = sizer.element(for: w) {
-            WindowSizer.makeKey(element)
+            WindowSizer.makeKey(element, pid: pid)
         }
         if frontmost { return true }
         let deadline = CFAbsoluteTimeGetCurrent() + Self.activationTimeout

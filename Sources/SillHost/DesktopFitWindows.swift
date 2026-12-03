@@ -19,11 +19,11 @@ struct DesktopFitWindows {
     private let connection = symbol("CGSMainConnectionID", Connection.self)
     private let managed = symbol("CGSCopyManagedDisplaySpaces", ManagedSpaces.self)
     private let spaces = symbol("CGSCopySpacesForWindows", WindowSpaces.self)
-    private let number = symbol("_AXUIElementGetWindow", WindowID.self)
+    private static let number = symbol("_AXUIElementGetWindow", WindowID.self)
     private let encode = symbol("_AXUIElementRemoteTokenCreate", Token.self)
     private let decode = symbol("_AXUIElementCreateWithRemoteToken", Decode.self)
 
-    var available: Bool { connection != nil && managed != nil && spaces != nil && number != nil && encode != nil && decode != nil }
+    var available: Bool { connection != nil && managed != nil && spaces != nil && Self.number != nil && encode != nil && decode != nil }
 
     func activeSpace(_ display: String) -> UInt64? {
         guard let connection, let rows = managed?(connection())?.takeRetainedValue() as? [[String: Any]],
@@ -61,7 +61,7 @@ struct DesktopFitWindows {
         return ids.first(where: { CGDisplayIsBuiltin($0) != 0 }) ?? (ids.contains(CGMainDisplayID()) ? CGMainDisplayID() : ids.first)
     }
 
-    func windowID(of element: AXUIElement) -> CGWindowID? {
+    static func windowID(of element: AXUIElement) -> CGWindowID? {
         var id: CGWindowID = 0
         return number?(element, &id) == .success && id != 0 ? id : nil
     }
@@ -74,7 +74,7 @@ struct DesktopFitWindows {
         guard !data.isEmpty, let el = decode?(data as CFData)?.takeRetainedValue() else { return nil }
         AXUIElementSetMessagingTimeout(el, 0.35)
         var pid: pid_t = 0
-        guard AXUIElementGetPid(el, &pid) == .success, pid == owner.pid, windowID(of: el) == id else { return nil }
+        guard AXUIElementGetPid(el, &pid) == .success, pid == owner.pid, Self.windowID(of: el) == id else { return nil }
         return el
     }
 
@@ -96,13 +96,31 @@ struct DesktopFitWindows {
         return value
     }
 
+    /// The app's exact keyboard window, with the main window as a fallback for apps that expose
+    /// only that. The interaction caller throttles reads because this is synchronous AX IPC.
+    func focusedWindowID(pid: pid_t) -> CGWindowID? {
+        guard Self.number != nil else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        let names = [kAXFocusedWindowAttribute, kAXMainWindowAttribute]
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(app, names as CFArray, [], &values) == .success,
+              let values = values as? [CFTypeRef] else { return nil }
+        for value in values where CFGetTypeID(value) == AXUIElementGetTypeID() {
+            let element = value as! AXUIElement
+            AXUIElementSetMessagingTimeout(element, 0.15)
+            if let id = Self.windowID(of: element) { return id }
+        }
+        return nil
+    }
+
     func focus() -> DesktopFitJournal.Focus? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let owner = owner(pid) else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.35)
         if let value = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() {
             let el = value as! AXUIElement
-            if let id = windowID(of: el), let data = token(of: el) {
+            if let id = Self.windowID(of: el), let data = token(of: el) {
                 return .init(owner: owner, windowID: id, token: data)
             }
         }
@@ -164,7 +182,7 @@ struct DesktopFitWindows {
         guard let list = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
         return list.first { el in
             AXUIElementSetMessagingTimeout(el, 0.35)
-            return windowID(of: el) == id
+            return Self.windowID(of: el) == id
         }
     }
 

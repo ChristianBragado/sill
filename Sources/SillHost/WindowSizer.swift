@@ -205,11 +205,16 @@ final class WindowSizer {
         return (value as? Bool) ?? false
     }
 
-    /// Makes an app window its app's main and key window (Accessibility), so a click into it acts
-    /// instead of merely focusing it. Cheap: two attribute writes on an element already matched.
-    static func makeKey(_ element: AXUIElement) {
+    /// Makes an app window its app's main and key window so that input lands there.
+    /// Some apps expose focus through their application element instead of a writable window attribute.
+    static func makeKey(_ element: AXUIElement, pid: pid_t? = nil) {
         AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        let result = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard result == .attributeUnsupported || result == .notImplemented || result == .illegalArgument,
+              let pid else { return }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.35)
+        AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, element)
     }
 
     /// Brings a window to the front of its app's windows (Accessibility raise; activating the app
@@ -319,8 +324,8 @@ final class WindowSizer {
 
     // MARK: Finding the AX window
 
-    /// There is no public way to go from a CGWindowID to its AXUIElement (`_AXUIElementGetWindow`
-    /// is private), so match on what both APIs can see:
+    /// Prefer the WindowServer ID from the optional AX bridge. Use title and bounds only among
+    /// candidates whose IDs cannot be read:
     ///
     /// 1. Title. If exactly one of the app's AX windows has the SCWindow's title, that is it — the
     ///    title is live on both sides, while the SCWindow's frame can be two seconds stale.
@@ -335,19 +340,28 @@ final class WindowSizer {
               let candidates = value as? [AXUIElement], !candidates.isEmpty else { return nil }
         // The timeout on `app` does not carry over to its windows: a busy app would otherwise hold
         // the main thread for the ~1.5 s default per candidate.
-        for c in candidates { AXUIElementSetMessagingTimeout(c, 0.5) }
+        var unidentified: [AXUIElement] = []
+        for candidate in candidates {
+            AXUIElementSetMessagingTimeout(candidate, 0.5)
+            if let id = DesktopFitWindows.windowID(of: candidate) {
+                if id == window.windowID { return candidate }
+            } else {
+                unidentified.append(candidate)
+            }
+        }
 
         let title = window.title ?? ""
-        let titled = title.isEmpty ? [] : candidates.filter { string(of: $0, kAXTitleAttribute) == title }
+        let titled = title.isEmpty ? [] : unidentified.filter { string(of: $0, kAXTitleAttribute) == title }
         if titled.count == 1 { return titled[0] }
 
         let bounds = liveBounds(of: window.windowID) ?? window.frame
-        let pool = titled.isEmpty ? candidates : titled
-        return pool.first { candidate in
+        let pool = titled.isEmpty ? unidentified : titled
+        let matches = pool.filter { candidate in
             guard let f = frame(of: candidate) else { return false }
             return abs(f.minX - bounds.minX) <= frameTolerance && abs(f.minY - bounds.minY) <= frameTolerance
                 && abs(f.width - bounds.width) <= frameTolerance && abs(f.height - bounds.height) <= frameTolerance
         }
+        return matches.count == 1 ? matches.first : nil
     }
 
     /// The window server's current bounds (CG global, top-left origin — the same space AX uses).
