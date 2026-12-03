@@ -393,6 +393,7 @@ struct StreamScreen: View {
                 Group {
                     layouts(duo, size: geo.size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden, room: room)
                 }
+                .environment(\.readsCoverSearchResults, isReadingCover(duo, posture: posture))
                 // Under the pairing overlay and the tour nothing takes a touch: not the bar, and
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
                 .allowsHitTesting(!overlayShown && tour == nil)
@@ -403,7 +404,21 @@ struct StreamScreen: View {
                     client.setPointerLayout(portrait: portrait)
                 }
                 .onChange(of: isReadingCover(duo, posture: posture)) { _, available in
-                    if !available { zoom.resetReading() }
+                    if !available {
+                        client.cancelCoverWindowReading()
+                        zoom.resetReading()
+                    }
+                }
+                .onChange(of: client.coverReadingReady) { _, windowID in
+                    guard let windowID, isReadingCover(duo, posture: posture) else { return }
+                    // Let a simultaneous source change reset the old crop first.
+                    DispatchQueue.main.async {
+                        guard client.coverReadingReady == windowID, client.focusedCatalogWindowID == windowID else { return }
+                        client.cancelCoverWindowReading()
+                        guard !zoom.zoom.isZoomed else { return }
+                        zoom.startReading(.init(intent: nil, pointer: nil, kind: .windowBeginning),
+                                          video: client.videoSize, logicalSize: client.readingSize)
+                    }
                 }
                 // The clipboard's chip on screen or not: its 20 s run only while it is, and VoiceOver
                 // is told when it first shows (ClipboardPolicy.chipCounts).
@@ -522,6 +537,7 @@ struct StreamScreen: View {
                 scaleOpen = false
                 windowMenu = nil
                 client.invalidateEditingTarget()
+                client.cancelCoverWindowReading()
             }
         }
         // One thing open at a time: the Aa ruler and a thumbnail's traffic lights put the Settings
@@ -560,6 +576,7 @@ struct StreamScreen: View {
         // A cable or Wi-Fi handover replaces the connection even while connected stays true.
         // A fit measurement waiting for the old connection must run again for the new one.
         .onChange(of: client.connectedAt) { _, mark in
+            client.cancelCoverWindowReading()
             zoom.resetReading()
             client.clearReadingIntent()
             if mark != nil { sendViewport() }
@@ -574,7 +591,7 @@ struct StreamScreen: View {
                 client.clearReadingIntent()
             }
         }
-        .onChange(of: client.confirmedReadingSize) { _, size in
+        .onChange(of: client.readingSize) { _, size in
             zoom.updateReading(video: client.videoSize, logicalSize: size)
         }
         .onChange(of: client.videoSize) { _, size in
@@ -582,7 +599,7 @@ struct StreamScreen: View {
                 zoom.resetReading()
                 client.clearReadingIntent()
             } else {
-                zoom.updateReading(video: size, logicalSize: client.confirmedReadingSize)
+                zoom.updateReading(video: size, logicalSize: client.readingSize)
             }
         }
         // A hardware keyboard (docs/hardware-keyboard-plan.md §2): the input view takes the keyboard by
@@ -2352,13 +2369,14 @@ struct StreamReadingButton: View {
             }
         }
         .accessibilityIdentifier("stream-reading-toggle")
-        .accessibilityHint(overview ? "Show the whole picture." : (windowFocus ? "Double the window near your last tap." : "Magnify the desktop near the pointer."))
+        .accessibilityHint(overview ? "Show the whole picture." : (windowFocus ? "Magnify the window near your last tap." : "Magnify the desktop near the pointer."))
     }
 
     private func toggle() {
-        zoom.toggleReading(video: client.videoSize, logicalSize: client.confirmedReadingSize,
+        client.cancelCoverWindowReading()
+        zoom.toggleReading(video: client.videoSize, logicalSize: client.readingSize,
                            intent: client.readingIntent, pointer: client.readingPointer,
-                           windowFocus: client.focusedCatalogWindowID != nil)
+                           kind: client.focusedCatalogWindowID != nil ? .window : .desktop)
     }
 }
 
@@ -3000,10 +3018,15 @@ struct AppIcon: View {
 
 // MARK: - App drawer
 
+private extension EnvironmentValues {
+    @Entry var readsCoverSearchResults = false
+}
+
 struct AppDrawer: View {
     @ObservedObject var client: StreamClient
     @Binding var drawerOpen: Bool
     var movesAccessibilityFocus = false
+    @Environment(\.readsCoverSearchResults) private var readsCoverSearchResults
     @State private var search = ""
     @State private var appID: String?
     @FocusState private var searchFocused: Bool
@@ -3094,7 +3117,7 @@ struct AppDrawer: View {
         if !matchingWindows.isEmpty {
             header("Windows")
             ForEach(matchingWindows) { window in
-                windowRow(window, current: window.id == catalog.currentWindowID, showAppName: true)
+                windowRow(window, current: window.id == catalog.currentWindowID, searchResult: true)
             }
         }
         if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -3135,22 +3158,24 @@ struct AppDrawer: View {
         }
     }
 
-    private func windowRow(_ window: WindowInfo, current: Bool, showAppName: Bool = false) -> some View {
+    private func windowRow(_ window: WindowInfo, current: Bool, searchResult: Bool = false) -> some View {
         let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let read = AppDrawerCatalog.readsWindow(window, searchResult: searchResult, onReadingCover: readsCoverSearchResults)
         return HStack(spacing: 0) {
-            drawerWindow(window, title: title, current: current, showAppName: showAppName)
+            drawerWindow(window, title: title, current: current, searchResult: searchResult, read: read)
             if client.active == .desktop && !client.macLocked {
                 Button {
-                    streamWindow(window)
+                    if read { select(window) } else { streamWindow(window) }
                 } label: {
-                    Image(systemName: "macwindow")
+                    Image(systemName: read ? "desktopcomputer" : "macwindow")
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Palette.accent)
-                .accessibilityLabel("Stream only \(title.isEmpty ? window.appName : title)")
-                .accessibilityHint("Opens a single window with Focus and Compose.")
+                .accessibilityLabel(read ? "Show on Desktop" : "Stream only \(title.isEmpty ? window.appName : title)")
+                .accessibilityHint(read ? "Shows \(title.isEmpty ? window.appName : title) in the desktop view when available."
+                                        : "Opens a single window with Focus and Compose.")
             }
         }
     }
@@ -3165,9 +3190,16 @@ struct AppDrawer: View {
         Button { streamWindow(window) } label: { Label("Stream This Window", systemImage: "macwindow") }
     }
 
-    private func drawerWindow(_ window: WindowInfo, title: String, current: Bool, showAppName: Bool) -> some View {
+    private func drawerWindow(_ window: WindowInfo, title: String, current: Bool, searchResult: Bool, read: Bool) -> some View {
         DrawerRow(height: 50, highlighted: current, title: title.isEmpty ? "Untitled window" : title,
-                         trailing: showAppName ? window.appName : nil, markedCurrent: current, action: { select(window) }) {
+                  trailing: searchResult ? window.appName : nil, markedCurrent: current, action: {
+                      if read {
+                          client.readCatalogWindow(window.id)
+                          cancel()
+                      } else {
+                          select(window)
+                      }
+                  }) {
             Group {
                 if let preview = client.thumbnails[window.id] {
                     Image(uiImage: preview).resizable().aspectRatio(contentMode: .fill)
@@ -3180,6 +3212,7 @@ struct AppDrawer: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .accessibilityHidden(true)
         }
+        .accessibilityHint(read ? "Opens this window for reading." : "")
         .accessibilityAddTraits(current ? .isSelected : [])
         .accessibilityIdentifier("app-drawer-window-\(window.id)")
     }

@@ -85,6 +85,14 @@ extension StreamClient {
         return CGSize(width: size.width, height: size.height)
     }
 
+    var readingSize: CGSize? {
+        if let id = focusedCatalogWindowID,
+           let window = windows.first(where: { $0.id == id }) {
+            return CGSize(width: window.width, height: window.height)
+        }
+        return confirmedReadingSize
+    }
+
     /// What VoiceOver hears after a dimmed Aa: in the off-console view no window is sized (docs/off-console-plan.md).
     var textScaleUnavailableHint: String { lockView ? LockedMac.viewTextScaleHint : TextScale.unavailableHint }
 

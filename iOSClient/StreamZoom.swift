@@ -54,11 +54,15 @@ struct StreamZoom: Equatable, Sendable {
     /// Read picks a point once. Following the pointer during editing would make the text move.
     struct Reading: Equatable {
         static let olderHostScale: CGFloat = 2.62
-        let anchor: CGPoint
-        let windowFocus: Bool
+        static let readableWindowScale: CGFloat = 1.15
+        enum Kind: Equatable { case desktop, window, windowBeginning }
 
-        init(intent: CGPoint?, pointer: CGPoint?, windowFocus: Bool = false) {
-            self.windowFocus = windowFocus
+        let anchor: CGPoint
+        let kind: Kind
+
+        init(intent: CGPoint?, pointer: CGPoint?, kind: Kind = .desktop) {
+            self.kind = kind
+            if kind == .windowBeginning { anchor = .zero; return }
             func valid(_ point: CGPoint?) -> CGPoint? {
                 guard let point, (0...1).contains(point.x), (0...1).contains(point.y) else { return nil }
                 return point
@@ -75,16 +79,19 @@ struct StreamZoom: Equatable, Sendable {
             let picture = StreamZoom.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: video)
             guard !picture.isEmpty else { return result }
 
-            // A window already fits the pane. Double the selection target at the last tap,
-            // regardless of a display-size confirmation left over from the desktop.
-            var target = windowFocus ? 2 : Self.olderHostScale
-            if !windowFocus, let logicalSize, logicalSize.width > 0, logicalSize.height > 0 {
+            var target = kind == .window ? 2 : Self.olderHostScale
+            if let logicalSize, logicalSize.width > 0, logicalSize.height > 0 {
                 let encodedScale = min(video.width / logicalSize.width, video.height / logicalSize.height)
                 // An HEVC dimension may be rounded to an even pixel. A larger disagreement means
                 // the confirmation and the decoded picture may still be from different captures.
                 if abs(video.width - logicalSize.width * encodedScale) <= 2,
                    abs(video.height - logicalSize.height * encodedScale) <= 2 {
-                    target = logicalSize.width / picture.width
+                    let natural = logicalSize.width / picture.width
+                    switch kind {
+                    case .desktop: target = natural
+                    case .window: target = max(2, Self.readableWindowScale * natural)
+                    case .windowBeginning: target = Self.readableWindowScale * natural
+                    }
                 }
             }
             let scale = min(StreamZoom.maxScale, target)

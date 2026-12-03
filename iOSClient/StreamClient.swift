@@ -260,6 +260,15 @@ final class StreamClient: ObservableObject {
     /// waits out a closed window stands down if this moved meanwhile: the user chose something,
     /// and the host cannot tell that request from a Desktop tap, so it could replace the choice.
     private var choicesSent = 0
+    private struct CoverReadingPick {
+        let windowID: UInt32
+        let choice: Int
+        let expires: TimeInterval
+        var awaitingKeyframe = false
+    }
+    private var coverReadingPick: CoverReadingPick?  // main thread
+    private var coverReadingKeyframe: (choice: Int, connection: NWConnection)?  // network queue
+    @Published private(set) var coverReadingReady: UInt32?
     /// The mounted keyboard uses this to let go of input before a local source change and when
     /// the Mac changes sources or the session ends. Main thread.
     var onSharedKeyboardInputInvalidated: (() -> Void)?
@@ -3563,6 +3572,7 @@ final class StreamClient: ObservableObject {
     /// the ask: its picture is the keyframe kept, 300 ms later.
     func disconnect() {
         guard freshPictureWait == nil else { return }
+        cancelCoverWindowReading()
         invalidateEditingTarget()
         leavingEditingTarget = true
         switch freshPictureOnLeaving() {
@@ -3755,6 +3765,7 @@ final class StreamClient: ObservableObject {
     /// never delivered its window list: the connect screen never left, and its Remote rows must not
     /// vanish for another 3 s. Main thread.
     func tearDown(status: String, restartSearch: Bool = true) {
+        cancelCoverWindowReading()
         // Picture in Picture shows nothing of a session that has ended: it stops (PictureInPicturePolicy.stops;
         // the reconnect runs when Sill comes back, as after any stay in the background).
         pictureInPicture.end(.sessionEnded, why: "the session ended (\(status))")
@@ -3912,11 +3923,54 @@ final class StreamClient: ObservableObject {
         request(.window(id), preserveDesktopOnHost: host)
     }
 
+    /// Open an exact result as a window in place, then read from the beginning of its own picture.
+    func readCatalogWindow(_ id: UInt32) {
+        guard !macLocked, !lockView, windows.contains(where: { $0.id == id }) else { return }
+        noteAction()
+        request(.window(id), readBeginning: true)
+    }
+
+    func cancelCoverWindowReading() {
+        if coverReadingPick != nil { queue.async { self.coverReadingKeyframe = nil } }
+        coverReadingPick = nil
+        if coverReadingReady != nil { coverReadingReady = nil }
+    }
+
+    private func coverWindowListed(_ source: StreamSource, previous: StreamSource, from connection: NWConnection?) {
+        guard var pick = coverReadingPick else { return }
+        guard pick.choice == choicesSent, ProcessInfo.processInfo.systemUptime < pick.expires,
+              !macLocked, !lockView else { cancelCoverWindowReading(); return }
+        guard source == .window(pick.windowID) else {
+            if source != previous { cancelCoverWindowReading() }
+            return
+        }
+        guard !pick.awaitingKeyframe, let connection else { return }
+        pick.awaitingKeyframe = true
+        coverReadingPick = pick
+        let choice = pick.choice
+        // The first window frame can precede its catalog confirmation. Ask after the matching
+        // list so a still document also supplies a fresh frame for the crop.
+        queue.async { [weak self] in
+            guard let self, self.connection === connection else { return }
+            self.coverReadingKeyframe = (choice, connection)
+            self.send(.keyframeRequest, payload: Data(), on: connection)
+        }
+    }
+
+    private func coverWindowFrameCame(choice: Int) {
+        guard let pick = coverReadingPick, pick.choice == choice, choicesSent == choice,
+              ProcessInfo.processInfo.systemUptime < pick.expires, connected,
+              !macLocked, !lockView, focusedCatalogWindowID == pick.windowID, videoSize != .zero else { return }
+        coverReadingPick = nil
+        coverReadingReady = pick.windowID
+    }
+
     /// The Desktop button: while the Desktop streams on a Mac with two stops or more, the Mac's next stop
     /// (kind 47, DesktopDisplays); else the Desktop picked, as before, which shows the stop the Mac keeps.
     /// Only the button: this device's own Desktop requests and a gesture's go through `select`, so nothing
     /// steps by itself. VoiceOver says where a step lands once the Mac's list shows it.
     func tapDesktop() {
+        cancelCoverWindowReading()
         guard DesktopDisplays.tapSendsNext(desktopStreams: active == .desktop, displays: hostDesktopDisplays,
                                            current: hostDesktopDisplay) else {
             select(.desktop)
@@ -3953,8 +4007,14 @@ final class StreamClient: ObservableObject {
     /// Asks the host to stream this source: the person's pick (`select`), or this device's own
     /// request (the Desktop on a connection's first list, a pick made again after a move), which
     /// is not the person's doing.
-    private func request(_ source: StreamSource, preserveDesktopOnHost host: String? = nil) {
+    private func request(_ source: StreamSource, preserveDesktopOnHost host: String? = nil, readBeginning: Bool = false) {
+        cancelCoverWindowReading()
         choicesSent += 1
+        let choice = choicesSent
+        if readBeginning, case .window(let id) = source {
+            coverReadingPick = CoverReadingPick(windowID: id, choice: choice,
+                                              expires: ProcessInfo.processInfo.systemUptime + 10)
+        }
         blockedCompositionSource = source == active ? nil : active
         invalidateEditingTarget()
         let payload: Data
@@ -3966,7 +4026,13 @@ final class StreamClient: ObservableObject {
         sendAfterInput(.selectSource, payload)
         #if DEBUG
         // Layout harness (mock, no connection): show the pick locally so taps can be checked.
-        if connection == nil { DispatchQueue.main.async { self.active = source } }
+        if connection == nil {
+            DispatchQueue.main.async {
+                guard self.choicesSent == choice else { return }
+                self.active = source
+                if readBeginning { self.coverWindowFrameCame(choice: choice) }
+            }
+        }
         #endif
     }
 
@@ -4009,6 +4075,7 @@ final class StreamClient: ObservableObject {
 
     /// The bar's long-press menu: close, minimize or full-screen a window on the Mac.
     func command(_ action: WindowCommand.Action, window id: UInt32) {
+        cancelCoverWindowReading()
         noteAction()
         invalidateEditingTarget()
         sendAfterInput(.windowCommand, Wire.encode(WindowCommand(id: id, action: action)))
@@ -4053,6 +4120,7 @@ final class StreamClient: ObservableObject {
 
     /// Ask the host to launch an installed app; the host selects its first window itself.
     func launch(bundleID: String) {
+        cancelCoverWindowReading()
         noteAction()
         choicesSent += 1   // the host picks the launched app's window: a choice, like a pick
         blockedCompositionSource = active
@@ -4537,6 +4605,13 @@ final class StreamClient: ObservableObject {
             }
             frameForSound(header)
             onFrame?(data, header.isKeyframe)
+            if header.isKeyframe, let waiting = coverReadingKeyframe, waiting.connection === connection {
+                coverReadingKeyframe = nil
+                DispatchQueue.main.async {
+                    guard self.connection === waiting.connection else { return }
+                    self.coverWindowFrameCame(choice: waiting.choice)
+                }
+            }
         case .windowList:
             guard let list = Wire.decode(WindowList.self, from: data) else { return }
             let from = connection
@@ -4617,6 +4692,7 @@ final class StreamClient: ObservableObject {
                 let previous = self.active
                 self.windows = list.windows
                 self.active = list.active
+                self.coverWindowListed(list.active, previous: previous, from: from)
                 // Forget thumbnails for windows that are gone.
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }

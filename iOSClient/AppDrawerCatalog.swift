@@ -12,6 +12,11 @@ struct AppDrawerCatalog {
     let apps: [OpenApp]
     let currentWindowID: UInt32?
 
+    /// Keep Finder's folder context and ordinary app picks on their existing paths.
+    static func readsWindow(_ window: WindowInfo, searchResult: Bool, onReadingCover: Bool) -> Bool {
+        searchResult && onReadingCover && window.bundleID != "com.apple.finder"
+    }
+
     /// App-name matches already have a row with access to all of that app's windows.
     func matchingWindowTitles(_ search: String) -> [WindowInfo] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)

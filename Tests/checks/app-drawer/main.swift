@@ -31,4 +31,9 @@ expect(oldHost.matchingWindowTitles("  Downl  ").map(\.id) == [downloads.id], "A
 expect(oldHost.matchingWindowTitles("FINDER").isEmpty, "An app name has no duplicate window result")
 expect(oldHost.matchingWindowTitles("  ").isEmpty, "An empty search keeps the normal app list")
 
+expect(AppDrawerCatalog.readsWindow(text, searchResult: true, onReadingCover: true), "The closed upright cover reads an exact document result")
+expect(!AppDrawerCatalog.readsWindow(downloads, searchResult: true, onReadingCover: true), "Finder keeps the desktop context for dragging")
+expect(!AppDrawerCatalog.readsWindow(text, searchResult: false, onReadingCover: true), "App navigation keeps the regular selection")
+expect(!AppDrawerCatalog.readsWindow(text, searchResult: true, onReadingCover: false), "Other postures keep their regular selection")
+
 print("app-drawer: grouped titles, stable IDs, exact current window and old hosts passed")

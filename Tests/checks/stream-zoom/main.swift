@@ -160,11 +160,21 @@ do {
     let standard = CGSize(width: 960, height: 598)
     let intent = CGPoint(x: 0.25, y: 0.37)
     let focus = Z.Reading(intent: intent, pointer: CGPoint(x: 0.8, y: 0.8))
-    let windowFocus = Z.Reading(intent: intent, pointer: nil, windowFocus: true)
+    let windowFocus = Z.Reading(intent: intent, pointer: nil, kind: .window)
     let singleWindow = windowFocus.zoom(in: pane, video: retina, logicalSize: logical)
-    check("Window Focus doubles the word target despite a stale desktop Fit", singleWindow.scale == 2)
+    check("Window Focus uses the window's size when doubling would still leave text small",
+          near(singleWindow.scale, 1.15 * logical.width / pane.width) && singleWindow.scale > 2)
     check("Window Focus uses the deliberate tap as its anchor", windowFocus.anchor == intent)
-    check("Window Focus works without a display measurement", windowFocus.zoom(in: pane, video: retina, logicalSize: nil) == singleWindow)
+    check("Window Focus keeps its twofold fallback without a window measurement",
+          windowFocus.zoom(in: pane, video: retina, logicalSize: nil).scale == 2)
+    let windowBeginning = Z.Reading(intent: intent, pointer: CGPoint(x: 0.9, y: 0.9), kind: .windowBeginning)
+    let initialCrop = windowBeginning.zoom(in: pane, video: retina, logicalSize: logical).visibleRect(in: pane)
+    let windowRect = Z.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: retina)
+    check("An exact cover pick starts at the upper leading edge, independent of the old cursor",
+          windowBeginning.anchor == .zero && near(initialCrop.origin, windowRect.origin))
+    let small = CGSize(width: 300, height: 180)
+    check("An already readable cover window keeps the whole picture",
+          !windowBeginning.zoom(in: pane, video: small, logicalSize: small).isZoomed)
     var read = focus.zoom(in: pane, video: retina, logicalSize: logical)
     let atRest = Z.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: retina)
     check("Read uses confirmed Mac points at Retina and Standard encodes",
