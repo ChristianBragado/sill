@@ -1965,7 +1965,6 @@ package final class StreamCoordinator {
             stoppedDuringStart = true
             return
         }
-        // A replacement may keep the same owner and encoder dimensions. Clear the old size now.
         if streamShowsFit, let session = fitSession {
             failDesktopFit(session, reason: "Capture on the fitted display stopped.")
         } else {
@@ -2165,6 +2164,7 @@ package final class StreamCoordinator {
             if lockReading.locked, active != .none, !placeholderStreams || lockGate.offConsoleView { Task { @MainActor in await self.enforceLock() } }
         }
 
+        // A replacement may keep the same owner and encoder dimensions. Clear the old size now.
         if streamShowsFit, let session = fitSession {
             session.confirmCapture(size: nil)
             publishSettings()
