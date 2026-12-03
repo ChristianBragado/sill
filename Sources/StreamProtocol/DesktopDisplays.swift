@@ -205,6 +205,8 @@ public enum DesktopDisplays {
     public struct Button: Equatable {
         /// Under the symbol: "Desktop", or the stop's "Desktop 2".
         public var label: String
+        /// The numbered stop, even while a window is streaming.
+        public var displayNumber: Int? = nil
         /// One dot per stop, `lit` the shown one (counting from 1), while the Desktop streams on two to
         /// `maxDots` stops; none (0) otherwise.
         public var dots: Int
@@ -231,7 +233,7 @@ public enum DesktopDisplays {
                           accessibilityValue: nil, accessibilityHint: nil, steps: false)
         }
         let dots = desktopStreams && count <= maxDots ? count : 0
-        return Button(label: label(displays: count, current: n), dots: dots, lit: dots > 0 ? n : 0,
+        return Button(label: label(displays: count, current: n), displayNumber: n, dots: dots, lit: dots > 0 ? n : 0,
                       counter: desktopStreams && count > maxDots ? "\(n)/\(count)" : nil,
                       accessibilityLabel: "Desktop", accessibilityValue: value(n, of: count, names: names),
                       accessibilityHint: desktopStreams ? "Shows the next display." : "Shows the Mac’s desktop.",

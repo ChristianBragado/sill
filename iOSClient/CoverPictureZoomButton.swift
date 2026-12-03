@@ -87,7 +87,7 @@ struct CoverPictureZoomButton: View {
         let current = abs(zoom.zoom.scale - level) < 0.001
         return Button {
             client.cancelCoverWindowReading()
-            zoom.setPictureZoom(level, video: client.videoSize)
+            zoom.setPictureZoom(level, video: client.videoSize, documentWindow: showsDocumentWindow)
         } label: {
             VStack(spacing: 2) {
                 Text(levelText(level))
@@ -115,5 +115,12 @@ struct CoverPictureZoomButton: View {
 
     private func levelText(_ level: CGFloat) -> String {
         Double(level).formatted(.number.precision(.fractionLength(0...2))) + "×"
+    }
+
+    private var showsDocumentWindow: Bool {
+        guard case .window(let id) = client.active,
+              let bundle = client.windows.first(where: { $0.id == id })?.bundleID,
+              !bundle.isEmpty else { return false }
+        return bundle.caseInsensitiveCompare("com.apple.finder") != .orderedSame
     }
 }

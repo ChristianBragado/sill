@@ -203,10 +203,14 @@ extension StreamZoom {
         let scale: CGFloat
         let anchor: CGPoint
 
-        init?(scale: CGFloat, current: StreamZoom, video: CGSize) {
+        init?(scale: CGFloat, current: StreamZoom, video: CGSize, documentWindow: Bool = false) {
             let pane = current.pane
             let picture = StreamZoom.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: video)
             guard Self.levels.contains(scale), !picture.isEmpty else { return nil }
+            if documentWindow && !current.isZoomed {
+                self.init(scale: scale, anchor: .zero)
+                return
+            }
             let center = current.unzoomedPoint(CGPoint(x: pane.width / 2, y: pane.height / 2), in: pane)
             self.init(scale: scale, anchor: CGPoint(
                 x: min(1, max(0, (center.x - picture.minX) / picture.width)),

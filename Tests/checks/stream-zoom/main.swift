@@ -285,6 +285,32 @@ do {
             && Z.PicturePreset(scale: 2, current: overview, video: .zero) == nil)
 }
 
+do {
+    let sharedDeck = CGSize(width: 366, height: 208)
+    let textEdit = CGSize(width: 656, height: 422)
+    let center = CGPoint(x: sharedDeck.width / 2, y: sharedDeck.height / 2)
+    let picture = Z.videoRect(in: CGRect(origin: .zero, size: sharedDeck), videoSize: textEdit)
+    // Two short lines in the upper-left of the host's document window.
+    let lines = CGRect(x: picture.minX + picture.width * 20 / textEdit.width,
+                       y: picture.minY + picture.height * 60 / textEdit.height,
+                       width: picture.width * 195 / textEdit.width,
+                       height: picture.height * 40 / textEdit.height)
+    var atOne = Z()
+    atOne.resized(to: sharedDeck)
+    let document = Z.PicturePreset(scale: 2.6, current: atOne, video: textEdit, documentWindow: true)!
+    let centered = Z.PicturePreset(scale: 2.6, current: atOne, video: textEdit)!
+    let firstZoom = document.zoom(in: sharedDeck, video: textEdit)
+    check("From 1× on the shared deck, the 656×422 TextEdit window keeps both upper-left lines at 2.6×",
+          firstZoom.visibleRect(in: sharedDeck).contains(lines)
+            && !centered.zoom(in: sharedDeck, video: textEdit).visibleRect(in: sharedDeck).intersects(lines))
+
+    let next = Z.PicturePreset(scale: 3.5, current: firstZoom, video: textEdit, documentWindow: true)!
+    check("Later document levels keep the visible center instead of returning to the upper-left anchor",
+          next.anchor != .zero
+            && near(firstZoom.unzoomedPoint(center, in: sharedDeck),
+                    next.zoom(in: sharedDeck, video: textEdit).unzoomedPoint(center, in: sharedDeck)))
+}
+
 // MARK: - The zoom: the anchor
 
 do {

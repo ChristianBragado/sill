@@ -654,13 +654,14 @@ final class StreamZoomModel: ObservableObject {
         if !awaitingCapture { publish(reading.zoom(in: zoom.pane, video: video, logicalSize: logicalSize)) }
     }
 
-    func setPictureZoom(_ scale: CGFloat, video: CGSize) {
+    func setPictureZoom(_ scale: CGFloat, video: CGSize, documentWindow: Bool) {
         if scale == StreamZoom.minScale {
             reset()
             return
         }
-        let preset = picturePreset?.choosing(scale)
-            ?? StreamZoom.PicturePreset(scale: scale, current: zoom, video: video)
+        let previous = documentWindow ? nil : picturePreset?.choosing(scale)
+        let preset = previous ?? StreamZoom.PicturePreset(scale: scale, current: zoom, video: video,
+                                                          documentWindow: documentWindow)
         guard let preset else { return }
         let next = preset.zoom(in: zoom.pane, video: video)
         guard next.isZoomed else { return }

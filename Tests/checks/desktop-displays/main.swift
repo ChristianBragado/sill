@@ -263,6 +263,7 @@ eq(D.rate(120, refreshHz: 1e300), 120, "a rate no display has: none (and no trap
 
 let today = D.button(displays: nil, current: nil, names: nil, desktopStreams: true)
 eq(today.label, "Desktop", "a Mac before this build: Desktop")
+eq(today.displayNumber, nil, "unknown stop leaves the compact display number empty")
 eq(today.accessibilityLabel, "Show the full Mac desktop", "a Mac before this build: today's VoiceOver label")
 check(today.accessibilityValue == nil && today.accessibilityHint == nil && today.dots == 0 && today.counter == nil && !today.steps,
       "a Mac before this build: no value, hint, dots or step: today's button")
@@ -270,6 +271,7 @@ eq(D.button(displays: 1, current: 1, names: ["Built-in Retina Display"], desktop
    today, "one stop: today's button, whatever it is named")
 let two = D.button(displays: 2, current: 2, names: ["Built-in Retina Display", "DELL U2723QE"], desktopStreams: true)
 eq(two.label, "Desktop 2", "two stops, the second shown: Desktop 2")
+eq(two.displayNumber, 2, "the compact label can use the number without changing the full label")
 check(two.dots == 2 && two.lit == 2 && two.counter == nil, "two stops, the Desktop streaming: two dots, the second filled")
 eq(two.accessibilityLabel, "Desktop", "two stops: VoiceOver's label Desktop")
 eq(two.accessibilityValue, "Display 2 of 2, DELL U2723QE", "two stops: VoiceOver's value names the stop")
@@ -277,6 +279,7 @@ eq(two.accessibilityHint, "Shows the next display.", "the Desktop streaming: the
 check(two.steps, "the Desktop streaming on two stops: a tap steps")
 let fromWindow = D.button(displays: 3, current: 2, names: ["A", "B", "C"], desktopStreams: false)
 eq(fromWindow.label, "Desktop 2", "a window streaming: the label names the stop a tap brings back")
+eq(fromWindow.displayNumber, 2, "the compact label retains the return stop while a window streams")
 check(fromWindow.dots == 0 && fromWindow.counter == nil && !fromWindow.steps, "a window streaming: no dots, and a tap picks the Desktop")
 eq(fromWindow.accessibilityHint, "Shows the Mac’s desktop.", "a window streaming: the hint says a tap shows the desktop")
 let six = D.button(displays: 6, current: 4, names: nil, desktopStreams: true)

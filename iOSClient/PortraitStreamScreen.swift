@@ -635,7 +635,7 @@ struct PortraitStreamScreen: View {
                 .allowsHitTesting(!scaleOpen)
                 .tourTarget(.keyboard)
 
-            desktopButton(width: width)
+            desktopButton(width: width, compact: coverWidth != nil && coverActionCount == 2)
                 .opacity(scaleOpen ? 0 : 1)
                 .allowsHitTesting(!scaleOpen)
 
@@ -803,10 +803,11 @@ struct PortraitStreamScreen: View {
 
     /// The Desktop on the Mac's stop it shows, and with two stops or more the next at a tap
     /// (DesktopDisplays): "Desktop 2", a dot per stop while the Desktop streams, in each bar's bottom margin.
-    private func desktopButton(width: CGFloat? = nil) -> some View {
+    private func desktopButton(width: CGFloat? = nil, compact: Bool = false) -> some View {
         let desktop = client.desktopButton
-        return barButton(open: client.active == .desktop, symbol: "desktopcomputer", label: desktop.label, width: width,
-                         accessibilityLabel: desktop.accessibilityLabel,
+        let label = compact ? (desktop.displayNumber.map(String.init) ?? "Screen") : desktop.label
+        return barButton(open: client.active == .desktop, symbol: "desktopcomputer", label: label, width: width,
+                         accessibilityLabel: desktop.accessibilityLabel, largeContentLabel: desktop.label,
                          action: { client.tapDesktop() })
             .desktopStops(desktop, inset: metrics.phone ? 1.5 : metrics.buttonHeight >= 58 ? 3.5 : 2.5,
                           dot: metrics.phone ? 3 : 4)
@@ -826,7 +827,8 @@ struct PortraitStreamScreen: View {
     /// with the text size, so at the accessibility sizes a long press shows the button large.
     @ViewBuilder
     private func barButton(open: Bool, symbol: String, label: String, width: CGFloat? = nil,
-                           accessibilityLabel: String, action: @escaping () -> Void) -> some View {
+                           accessibilityLabel: String, largeContentLabel: String? = nil,
+                           action: @escaping () -> Void) -> some View {
         if metrics.phone {
             BarButton(open: open, width: width ?? metrics.buttonWidth, height: metrics.buttonHeight,
                       radius: metrics.buttonRadius, accessibilityLabel: accessibilityLabel,
@@ -843,7 +845,7 @@ struct PortraitStreamScreen: View {
                         .minimumScaleFactor(0.85)
                 }
             }
-            .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
+            .accessibilityShowsLargeContentViewer { Label(largeContentLabel ?? label, systemImage: symbol) }
         } else {
             BarButton(open: open, width: width ?? metrics.buttonWidth, height: metrics.buttonHeight,
                       radius: metrics.buttonRadius, accessibilityLabel: accessibilityLabel,
