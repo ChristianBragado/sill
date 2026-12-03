@@ -55,6 +55,7 @@ struct StreamZoom: Equatable, Sendable {
     struct Reading: Equatable {
         static let olderHostScale: CGFloat = 2.62
         static let readableWindowScale: CGFloat = 1.15
+        static let initialWindowReadingScale: CGFloat = 1.35
         enum Kind: Equatable { case desktop, window, windowBeginning }
 
         let anchor: CGPoint
@@ -90,7 +91,7 @@ struct StreamZoom: Equatable, Sendable {
                     switch kind {
                     case .desktop: target = natural
                     case .window: target = max(2, Self.readableWindowScale * natural)
-                    case .windowBeginning: target = Self.readableWindowScale * natural
+                    case .windowBeginning: target = Self.initialWindowReadingScale * natural
                     }
                 }
             }

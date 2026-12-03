@@ -172,7 +172,16 @@ do {
     let windowRect = Z.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: retina)
     check("An exact cover pick starts at the upper leading edge, independent of the old cursor",
           windowBeginning.anchor == .zero && near(initialCrop.origin, windowRect.origin))
-    let small = CGSize(width: 300, height: 180)
+    let jettyWindow = CGSize(width: 673, height: 439)
+    let jettyVideo = CGSize(width: 1346, height: 878)
+    let jettyRect = Z.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: jettyVideo)
+    let jettyZoom = windowBeginning.zoom(in: pane, video: jettyVideo, logicalSize: jettyWindow)
+    check("A fresh Jetty Times pick shows 12 pt text at 16.2 cover points and keeps the leading edge visible",
+          near(12 * jettyRect.width * jettyZoom.scale / jettyWindow.width, 16.2)
+            && near(jettyZoom.visibleRect(in: pane).origin, jettyRect.origin))
+    check("An exact cover pick keeps the existing fivefold zoom limit",
+          windowBeginning.zoom(in: CGSize(width: 50, height: 30), video: jettyVideo, logicalSize: jettyWindow).scale == 5)
+    let small = CGSize(width: 260, height: 154)
     check("An already readable cover window keeps the whole picture",
           !windowBeginning.zoom(in: pane, video: small, logicalSize: small).isZoomed)
     var read = focus.zoom(in: pane, video: retina, logicalSize: logical)
