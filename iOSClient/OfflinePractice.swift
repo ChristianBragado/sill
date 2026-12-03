@@ -41,7 +41,6 @@ struct OfflinePractice: View {
         .foregroundStyle(Palette.text)
         .background(Palette.bar.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .accessibilityIdentifier("offline-practice")
     }
 
     private func content(twoColumns: Bool) -> some View {
