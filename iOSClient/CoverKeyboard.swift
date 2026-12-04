@@ -94,15 +94,22 @@ enum CoverKeyboard {
     }
 
     /// Up and Down share one column. Each rectangular touch zone includes its visual gutter.
-    static func boxes(_ rows: [[KeyboardCap]], in bounds: CGRect) -> [[CGRect]] {
+    static func boxes(_ rows: [[KeyboardCap]], in bounds: CGRect, avoiding occlusions: [CGRect]) -> [[CGRect]] {
         let toolbarHeight = min(70, max(44, bounds.height * 0.13), bounds.height / 5)
         let rowHeight = (bounds.height - toolbarHeight) / 5
         return rows.enumerated().map { rowIndex, row in
             let width = row.reduce(0) { $0 + ($1.label == down ? 0 : $1.weight) }
-            let unit = bounds.width / width
             let y = rowIndex == 0 ? 0 : toolbarHeight + CGFloat(rowIndex - 1) * rowHeight
             let height = rowIndex == 0 ? toolbarHeight : rowHeight
-            var x: CGFloat = 0
+            let strip = CGRect(x: 0, y: y, width: bounds.width, height: height)
+            var left: CGFloat = 0
+            var right = bounds.width
+            for hole in occlusions where hole.intersects(strip) {
+                if hole.midX > strip.midX { right = min(right, hole.minX) }
+                else { left = max(left, hole.maxX) }
+            }
+            let unit = max(0, right - left) / width
+            var x = left
             return row.map { cap in
                 let stacked = cap.label == up || cap.label == down
                 let box = CGRect(x: x, y: y + (cap.label == down ? height / 2 : 0), width: unit * cap.weight,

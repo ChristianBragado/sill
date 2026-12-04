@@ -5,12 +5,13 @@ struct SharedKeyboardView: UIViewRepresentable {
     @ObservedObject var client: StreamClient
     var acceptsInput = true
     var cover: CoverKeyboard.Actions?
+    var occlusions: [CGRect] = []
     @Environment(\.scenePhase) private var scenePhase
 
     func makeUIView(context: Context) -> SharedKeyboardSurface { SharedKeyboardSurface() }
 
     func updateUIView(_ view: SharedKeyboardSurface, context: Context) {
-        view.configureCover(cover, client: client)
+        view.configureCover(cover, occlusions: occlusions, client: client)
         view.bind(client, active: acceptsInput && scenePhase == .active && client.connected && !client.lockView)
     }
 
@@ -63,6 +64,7 @@ final class SharedKeyboardSurface: UIView {
 
     private typealias Cap = KeyboardCap
     private var cover: CoverKeyboard.Actions?
+    private var coverOcclusions: [CGRect] = []
     private var functionLayer = false
     private var capsLock = false
     private var modifierUsages = Set<UInt16>()
@@ -164,7 +166,11 @@ final class SharedKeyboardSurface: UIView {
 
     required init?(coder: NSCoder) { nil }
 
-    func configureCover(_ actions: CoverKeyboard.Actions?, client: StreamClient) {
+    func configureCover(_ actions: CoverKeyboard.Actions?, occlusions: [CGRect], client: StreamClient) {
+        if coverOcclusions != occlusions {
+            coverOcclusions = occlusions
+            setNeedsLayout()
+        }
         let changed = (cover == nil) != (actions == nil)
         let restoreFocus = cover?.restoreAppsFocus == false && actions?.restoreAppsFocus == true
         cover = actions
@@ -241,11 +247,7 @@ final class SharedKeyboardSurface: UIView {
         let reachable = (active || cover != nil) && cover?.obscured != true
         isUserInteractionEnabled = reachable
         accessibilityElementsHidden = !reachable
-        if cover != nil {
-            for (target, button) in buttons {
-                button.accessibilityElementsHidden = !active && tool(for: target) == nil
-            }
-        }
+        if cover != nil { updateAccessibilityOrder() }
         refreshAccentActions()
     }
 
@@ -454,9 +456,25 @@ final class SharedKeyboardSurface: UIView {
             .init(name: "Scroll up") { [weak self] _ in self?.accessScroll(-1) ?? false },
             .init(name: "Scroll down") { [weak self] _ in self?.accessScroll(1) ?? false }
         ]
-        let ordered: [UIView] = rows.joined().compactMap { tool(for: $0.target) == .menus ? menuTrigger : buttons[$0.target] }
-        accessibilityElements = ordered + (dragging ? [dragBadge] : cover == nil ? [hint] : [])
+        updateAccessibilityOrder()
         setNeedsLayout()
+    }
+
+    private func updateAccessibilityOrder() {
+        let covered = cover?.obscured == true
+        var ordered: [UIView] = []
+        for cap in rows.joined() {
+            guard let button = buttons[cap.target] else { continue }
+            let tool = tool(for: cap.target)
+            let visible = !covered && (cover == nil || active || tool != nil)
+            button.isAccessibilityElement = visible && tool != .menus
+            if tool == .menus { menuTrigger.isAccessibilityElement = visible }
+            if visible { ordered.append(tool == .menus ? menuTrigger : button) }
+        }
+        dragBadge.isAccessibilityElement = !covered && model.primary.showsDrag
+        if !covered && model.primary.showsDrag { ordered.append(dragBadge) }
+        else if cover == nil { ordered.append(hint) }
+        accessibilityElements = ordered
     }
 
     override func layoutSubviews() {
@@ -469,7 +487,7 @@ final class SharedKeyboardSurface: UIView {
         if cover != nil {
             extraPad.isHidden = true
             hint.isHidden = true
-            let boxes = CoverKeyboard.boxes(rows, in: bounds)
+            let boxes = CoverKeyboard.boxes(rows, in: bounds, avoiding: coverOcclusions)
             let spans = [0...1, 2...8, 9...10]
             for (index, group) in toolbarGroups.enumerated() {
                 let span = spans[index]

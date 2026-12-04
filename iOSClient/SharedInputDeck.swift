@@ -57,7 +57,10 @@ struct SharedInputDeck<Picture: View>: View {
 
     @ViewBuilder private var sharedLayout: some View {
         if closedCover && mode == .keyboard {
-            SharedKeyboardView(client: client, acceptsInput: acceptsInput, cover: coverActions)
+            GeometryReader { geometry in
+                SharedKeyboardView(client: client, acceptsInput: acceptsInput, cover: coverActions,
+                                   occlusions: coverOcclusions(in: geometry))
+            }
                 .padding(.horizontal, 4)
                 .padding(.vertical, 3)
                 .background(Color(uiColor: CoverKeyboard.navy).ignoresSafeArea())
@@ -105,6 +108,17 @@ struct SharedInputDeck<Picture: View>: View {
         guard let keyboard = keyboardFrame.frame, region.height > 0,
               region.intersects(keyboard) else { return 0 }
         return max(0, region.maxY - keyboard.minY) * geometry.size.height / region.height
+    }
+
+    /// The camera occupies a small part of the former status strip. Its public reserved region
+    /// is local to this geometry reader, including when the phone rotates to either side.
+    private func coverOcclusions(in geometry: GeometryProxy) -> [CGRect] {
+        if #available(iOS 27.1, *) {
+            return geometry.reservedRegions(kind: .occlusion)
+                .filter(\.isActive)
+                .map { $0.frame.insetBy(dx: -4, dy: -4) }
+        }
+        return []
     }
 
     private var coverActions: CoverKeyboard.Actions {

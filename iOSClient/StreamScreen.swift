@@ -360,9 +360,13 @@ struct StreamScreen: View {
     }
     #endif
 
+    private var fullCoverKeyboard: Bool {
+        inputDeck == .keyboard && duoEnvironment.hinge == .closed && client.activeCompositionDraft == nil
+    }
+
     private var ignoredSafeAreaEdges: Edge.Set {
         if chromeHidden { return .all }
-        return inputDeck == .keyboard && duoEnvironment.hinge == .closed ? [] : .bottom
+        return fullCoverKeyboard ? .horizontal : .bottom
     }
 
     private var streamGeometry: some View {
@@ -510,7 +514,7 @@ struct StreamScreen: View {
             // The layouts and the overlays share this screen's space, and so its fold; the inner
             // display gives the picture the status bar's strip in every pose.
             .duoFold(posture, size: geo.size, screen: "stream screen")
-            .duoStatusBar(posture, size: geo.size)
+            .duoStatusBar(posture, size: geo.size, fullCoverKeyboard: fullCoverKeyboard)
             .modifier(FullScreenSystem(hidden: hidden))
             .environment(\.largerPictureOffered, offersLarger)
             #if DEBUG

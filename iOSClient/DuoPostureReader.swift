@@ -62,9 +62,9 @@ extension View {
     /// every pose, so the picture keeps the 82 pt above the fold upright and the 84 pt strip's
     /// width sideways; shown everywhere else, as before. In a background, so that hiding and
     /// showing it never rebuilds the screen's views; off the Duo it adds nothing.
-    func duoStatusBar(_ posture: DuoPosture, size: CGSize) -> some View {
+    func duoStatusBar(_ posture: DuoPosture, size: CGSize, fullCoverKeyboard: Bool = false) -> some View {
         background {
-            if DuoPosture.hidesStatusBar(posture.pose(size)) {
+            if fullCoverKeyboard || DuoPosture.hidesStatusBar(posture.pose(size)) {
                 Color.clear.statusBarHidden(true)
             }
         }
