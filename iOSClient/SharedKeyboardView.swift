@@ -238,8 +238,9 @@ final class SharedKeyboardSurface: UIView {
     private func setActive(_ active: Bool) {
         if !active && self.active { cancelInput() }
         self.active = active
-        isUserInteractionEnabled = active || cover != nil
-        accessibilityElementsHidden = !active && cover == nil
+        let reachable = (active || cover != nil) && cover?.obscured != true
+        isUserInteractionEnabled = reachable
+        accessibilityElementsHidden = !reachable
         if cover != nil {
             for (target, button) in buttons {
                 button.accessibilityElementsHidden = !active && tool(for: target) == nil
@@ -544,7 +545,7 @@ final class SharedKeyboardSurface: UIView {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !isHidden, alpha > 0, self.point(inside: point, with: event) else { return nil }
+        guard isUserInteractionEnabled, !isHidden, alpha > 0, self.point(inside: point, with: event) else { return nil }
         if let (_, target) = hitZones.first(where: { $0.0.contains(point) }),
            let tool = tool(for: target) {
             guard availableTools.contains(tool) else { return nil }

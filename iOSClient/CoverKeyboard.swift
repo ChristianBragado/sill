@@ -27,6 +27,7 @@ enum CoverKeyboard {
         let perform: (Tool) -> Void
         let menuChanged: (Bool) -> Void
         let restoreAppsFocus: Bool
+        let obscured: Bool
     }
 
     static let navy = UIColor(red: 0.060, green: 0.080, blue: 0.124, alpha: 1)
@@ -211,7 +212,7 @@ final class CoverKeyFace: UIView {
         super.layoutSubviews()
         layer.cornerRadius = min(12, max(5, min(bounds.width, bounds.height) * 0.23))
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
-        let size = min(30, max(14, bounds.width * 0.59), bounds.height * 0.44)
+        let size = min(30, max(14, bounds.width * 0.69), bounds.height * 0.44)
         let primarySize = toolbar ? min(19, size) : size
         main.font = .systemFont(ofSize: primarySize, weight: .regular)
         let offset = alternate.text == nil ? 0 : min(7, bounds.height * 0.11)
@@ -220,7 +221,7 @@ final class CoverKeyFace: UIView {
         alternate.font = .systemFont(ofSize: upperSize, weight: .medium)
         alternate.frame = CGRect(x: 1, y: bounds.midY - offset - primarySize * 0.70,
                                  width: max(0, bounds.width - 2), height: upperSize * 1.3)
-        let symbolSize = min(shortSymbol ? 12 : 25, bounds.width * (shortSymbol ? 0.30 : 0.52), bounds.height * 0.51)
+        let symbolSize = min(shortSymbol ? 12 : 25, bounds.width * (shortSymbol ? 0.34 : toolbar ? 0.72 : 0.60), bounds.height * 0.51)
         icon.frame = CGRect(x: (bounds.width - symbolSize) / 2, y: (bounds.height - symbolSize) / 2,
                             width: symbolSize, height: symbolSize)
     }

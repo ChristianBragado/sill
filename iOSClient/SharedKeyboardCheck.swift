@@ -71,6 +71,7 @@ final class SharedKeyboardCheck {
 
     @MainActor private func run(_ view: SharedKeyboardSurface, client: StreamClient) async {
         var results: [Result] = []
+        var expectedCount = 21
         var errorMessage: String?
         func button(_ name: String) throws -> UIButton {
             guard let cap = view.subviews.first(where: { $0.accessibilityIdentifier == "shared-key-" + name }) as? UIButton,
@@ -78,6 +79,7 @@ final class SharedKeyboardCheck {
             return cap
         }
         func point(_ name: String) throws -> CGPoint {
+            view.layoutIfNeeded() // The Fn layer replaces its buttons between successive test taps.
             let cap = try button(name)
             return CGPoint(x: cap.frame.midX, y: cap.frame.midY)
         }
@@ -175,7 +177,9 @@ final class SharedKeyboardCheck {
                            .key(hidUsage: 0x2c, down: false, modifiers: 0), .text("o"), .text("k")]
             }
 
-            if (try? button("Function keys")) != nil {
+            let fullCover = (try? button("Function keys")) != nil
+            if fullCover {
+                expectedCount += 2
                 let letters = try ["q", "a", "z"].map(point)
                 let arrows = try ["Left arrow", "Up arrow", "Down arrow", "Right arrow"].map(point)
                 let geometry = letters[0].y < letters[1].y && letters[1].y < letters[2].y
@@ -284,18 +288,21 @@ final class SharedKeyboardCheck {
             savePhoto("drag-held")
             let confirmedOnce = client.debugConfirmSharedFinderDrag(receipt) && !client.debugConfirmSharedFinderDrag(receipt)
             let firstFile = client.displayView.debugLiftedFileFrame
-            let pickedUp = firstFile != nil && dragStatus()?.hasPrefix("File picked up.") == true
+            let pickedUp = client.sharedFinderDragConfirmed && dragStatus()?.hasPrefix("File picked up.") == true
                 && dragButton.currentTitle == "Drop" && dragButton.accessibilityLabel == "Drop" && keyFrames() == idleFrames
             client.setOwnPointer(CGPoint(x: 0.48, y: 0.5), from: .trackpad)
             let movedFile = client.displayView.debugLiftedFileFrame
-            let followed = firstFile.flatMap { first in movedFile.map { $0.minX > first.minX && $0.minY > first.minY } } == true
+            // The full cover displays a pickup on its Drag cap. A split displays the moving file as well.
+            let followed = fullCover ? client.displayView.window == nil
+                : firstFile.flatMap { first in movedFile.map { $0.minX > first.minX && $0.minY > first.minY } } == true
             try await Task.sleep(for: .milliseconds(180))
             savePhoto("drag-lifted")
             client.setOwnPointer(CGPoint(x: 0.995, y: 0.995), from: .trackpad)
             savePhoto("drag-edge")
             try tap("Drag")
             let cleared = client.displayView.debugLiftedFileFrame == nil && !client.debugConfirmSharedFinderDrag(receipt)
-            await check("Only a matching Finder receipt lifts a file beside the pointer and changes Release to Drop") { events in
+            await check(fullCover ? "A matching Finder receipt changes Release to Drop on the full keyboard"
+                        : "Only a matching Finder receipt lifts a file beside the pointer and changes Release to Drop") { events in
                 idleControls && latchVisible && stillHeld && ignoredOtherAttempt && confirmedOnce && pickedUp && followed
                     && cleared && !dragStatusVisible() && keyFrames() == idleFrames
                     && dragButton.currentTitle == "Drag" && secondaryButton.currentTitle == "Right click"
@@ -314,7 +321,8 @@ final class SharedKeyboardCheck {
             let canMove = perform("Move pointer right")
             await drainInput()
             guard let cancelReceipt = dragReceipt() else { throw MissingCap(name: "Tagged Finder drag") }
-            let wasCarrying = client.debugConfirmSharedFinderDrag(cancelReceipt) && client.displayView.debugLiftedFileFrame != nil
+            let wasCarrying = client.debugConfirmSharedFinderDrag(cancelReceipt) && client.sharedFinderDragConfirmed
+                && (fullCover || client.displayView.debugLiftedFileFrame != nil)
             try tap("Secondary click") // The same cap now reads Cancel.
             let clearedAfterCancel = client.displayView.debugLiftedFileFrame == nil && !client.debugConfirmSharedFinderDrag(cancelReceipt)
             await check("Assistive drag cancels before releasing the button") { events in
@@ -476,7 +484,7 @@ final class SharedKeyboardCheck {
 
         collect(false)
         let runID = UserDefaults.standard.string(forKey: "SillKeyboardCheckRun").flatMap(UUID.init(uuidString:)) ?? UUID()
-        let receipt = Receipt(runID: runID, passed: results.count == 21 && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
+        let receipt = Receipt(runID: runID, passed: results.count == expectedCount && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
         do {
             let url = URL.cachesDirectory.appending(path: "SillSharedKeyboardCheck.json")
             try JSONEncoder().encode(receipt).write(to: url, options: .atomic)

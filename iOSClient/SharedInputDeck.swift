@@ -127,7 +127,7 @@ struct SharedInputDeck<Picture: View>: View {
             }
         }, menuChanged: { open in
             if open { menusOpened() } else { menusClosed() }
-        }, restoreAppsFocus: !drawerOpen)
+        }, restoreAppsFocus: !drawerOpen, obscured: drawerOpen || settingsOpen)
     }
 
     private var acceptsInput: Bool { !drawerOpen && !menusOpen && !settingsOpen && !client.lockView }

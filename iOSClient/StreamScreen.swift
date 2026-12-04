@@ -362,7 +362,7 @@ struct StreamScreen: View {
 
     private var ignoredSafeAreaEdges: Edge.Set {
         if chromeHidden { return .all }
-        return inputDeck == .keyboard ? [] : .bottom
+        return inputDeck == .keyboard && duoEnvironment.hinge == .closed ? [] : .bottom
     }
 
     private var streamGeometry: some View {
