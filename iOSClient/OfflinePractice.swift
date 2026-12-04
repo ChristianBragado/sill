@@ -172,6 +172,7 @@ struct OfflinePractice: View {
                                 editReseed += 1
                             } label: {
                                 Image(systemName: "arrow.counterclockwise")
+                                    .font(.system(size: 17))
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
