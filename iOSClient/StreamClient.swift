@@ -904,13 +904,7 @@ final class StreamClient: ObservableObject {
     #endif
 
     // Sessions and reconnecting (main thread; StreamClient+Remote.swift).
-    /// Why a remote dial was made: its failure copy and its retries depend on it.
-    enum DialReason: Equatable {
-        case tap, automatic, connectRemotely, automaticRemote, afterPairing, launchArgument
-
-        var isAutomatic: Bool { self == .automatic || self == .automaticRemote }
-        var staysRemote: Bool { self == .connectRemotely || self == .automaticRemote }
-    }
+    typealias DialReason = DiscoveryPolicy.DialReason
 
     /// The current connection's facts: set when it starts, cleared when it ends.
     struct Session {
@@ -958,8 +952,8 @@ final class StreamClient: ObservableObject {
         var pathAtLoss: String
         /// False after goodbye `remoteOff` or `internetOff`: the rows only.
         var remoteAllowed: Bool
-        /// The lost session started with Connect Remotely, so local rows cannot take over.
-        let remoteOnly: Bool
+        /// Carries the lost session's route choice through its next dial.
+        let dialReason: DialReason
         var rememberedDirect: Bool
         var desktopFit: DesktopFitResume?
         var remoteFailures = 0
@@ -2387,7 +2381,7 @@ final class StreamClient: ObservableObject {
         homeMoveCheck = nil
         // A row no longer listed is forgotten, its refusal and its tries: listed again, it is tried afresh.
         homeMoveRows = homeMoveRows.keeping(listed: Set(macs.filter { $0.route == .network }.map(\.id)))
-        guard connected, let s = session, s.route.isRemote, s.why?.staysRemote != true, sessionListed, moving == nil, !sessionDead,
+        guard connected, let s = session, s.route.isRemote, sessionListed, moving == nil, !sessionDead,
               connection != nil, homeInfo.latest != nil, let id = s.macID, let saved = savedMac(id) else { return }
         // Every network row whose tag names the session's saved Mac, by row: one not refused, at a door
         // that speaks TLS, dialed pinned to the saved Mac's key, never plain, never an ask (a plain door
@@ -2395,7 +2389,7 @@ final class StreamClient: ObservableObject {
         let rows = macs.filter { $0.route == .network && $0.macID == id }
         guard let pick = DiscoveryPolicy.moveHomeRow(rows: rows.map { (id: $0.id, door: $0.door) }, known: homeMoveRows,
                                                      revoked: saved.revoked == true, newKey: saved.newKey == true,
-                                                     savedPin: saved.fingerprintData),
+                                                     savedPin: saved.fingerprintData, reason: s.why),
               let mac = rows.first(where: { $0.id == pick.id }) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let listing = savedSightings.since[id]

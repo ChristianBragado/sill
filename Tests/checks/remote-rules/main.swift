@@ -20,8 +20,10 @@ check("remote rows: at once with Local Network denied", P.remoteRows(saved: save
 check("remote rows: the 3 s count from the last search start", P.remoteRows(saved: saved, listedIDs: [], now: 12, searchingSince: 10, localNetworkDenied: false).isEmpty)
 
 // MARK: Automatic remote dial timing
-func due(_ now: Double, listed: Bool = false, lost: Double = 100, left: Double? = nil, direct: Bool = false, changed: Bool = false) -> (Bool, Double?) {
-    let d = P.remoteDialDue(listed: listed, lostAt: lost, networkLeftAt: left, rememberedDirect: direct, pathChangedSinceLoss: changed, now: now)
+func due(_ now: Double, listed: Bool = false, lost: Double = 100, left: Double? = nil, direct: Bool = false,
+         changed: Bool = false, reason: P.DialReason = .automatic) -> (Bool, Double?) {
+    let d = P.remoteDialDue(listed: listed, lostAt: lost, networkLeftAt: left, rememberedDirect: direct,
+                           pathChangedSinceLoss: changed, reason: reason, now: now)
     return (d.dial, d.recheckAt)
 }
 check("dial due: not at 2.99 s after the loss, recheck at 3 s", due(102.99) == (false, 103))
@@ -33,6 +35,48 @@ check("dial due: the path changed since the loss: the grace is skipped", due(103
 check("dial due: a network sighting long ago changes nothing", due(103, left: 50).0)
 check("dial due: stops 120 s after the loss", !due(219.9 + 0.2).0 && due(220.1).1 == nil && due(219.9).0)
 check("retry delays 2, 4, 8, then 10 s", (1...6).map { P.remoteRetryDelay(afterFailures: $0) } == [2, 4, 8, 10, 10, 10])
+
+// A lost session's production dial reason feeds both the next recovery and its eventual move home.
+let remoteRecovery = P.reconnectReason(after: .connectRemotely, remoteAllowed: true)
+let repeatedRemoteRecovery = P.reconnectReason(after: remoteRecovery, remoteAllowed: true)
+check("explicit recovery carries Connect Remotely through repeated losses",
+      remoteRecovery == .automaticRemote && repeatedRemoteRecovery == .automaticRemote)
+let ordinaryRecovery = P.reconnectReason(after: .tap, remoteAllowed: true)
+check("a fresh ordinary tap and its subsequent recovery keep the ordinary route choice",
+      ordinaryRecovery == .automatic && P.reconnectReason(after: ordinaryRecovery, remoteAllowed: true) == .automatic)
+check("the first window list of either recovery counts as an automatic reconnect",
+      remoteRecovery?.isAutomatic == true && ordinaryRecovery?.isAutomatic == true && !P.DialReason.connectRemotely.isAutomatic)
+check("a remote denial on loss ends explicit recovery but leaves ordinary local recovery",
+      P.reconnectReason(after: .connectRemotely, remoteAllowed: false) == nil
+          && P.reconnectReason(after: repeatedRemoteRecovery, remoteAllowed: false) == nil
+          && P.reconnectReason(after: ordinaryRecovery, remoteAllowed: false) == .automatic)
+check("a refusal during recovery retains only the ordinary reconnect for local rows",
+      repeatedRemoteRecovery?.canContinueRecovery(remoteAllowed: false) == false
+          && ordinaryRecovery?.canContinueRecovery(remoteAllowed: false) == true)
+
+let remoteReason = repeatedRemoteRecovery ?? .automatic
+let ordinaryReason = ordinaryRecovery ?? .automaticRemote
+let networkRow = P.reconnectRow(network: "network", direct: "direct", directSince: 85, networkLeftAt: nil,
+                                reason: ordinaryReason, now: 100)
+let directRow = P.reconnectRow(network: nil, direct: "direct", directSince: 85, networkLeftAt: nil,
+                               reason: ordinaryReason, now: 100)
+let seenDuringRemote = P.reconnectRow(network: "network", direct: "direct", directSince: 85, networkLeftAt: nil,
+                                      reason: remoteReason, now: 100)
+check("ordinary recovery still takes Network first, or an eligible Direct row", networkRow.take == "network" && directRow.take == "direct")
+check("an explicit recovery skips eligible Network and Direct rows before its first list",
+      seenDuringRemote.take == nil && seenDuringRemote.recheckAt == nil)
+check("explicit recovery bypasses local listings, recent network sightings, and remembered Direct timing",
+      due(102.99, listed: true, left: 99, direct: true, reason: remoteReason) == (false, 103)
+          && due(103, listed: true, left: 99, direct: true, reason: remoteReason) == (true, nil))
+check("explicit recovery still expires at the ordinary remote retry deadline",
+      due(219.99, reason: remoteReason) == (true, nil) && due(220, reason: remoteReason) == (false, nil))
+
+let homeRows: [(id: String, door: P.HomeDoor)] = [("network", .pairingRequired)]
+let homePin = Data(repeating: 7, count: 32)
+check("a recovered explicit session cannot move home after its first list",
+      P.moveHomeRow(rows: homeRows, known: .init(), revoked: false, newKey: false, savedPin: homePin, reason: remoteReason) == nil)
+check("an ordinary remote recovery can still move home to an eligible pinned row",
+      P.moveHomeRow(rows: homeRows, known: .init(), revoked: false, newKey: false, savedPin: homePin, reason: ordinaryReason)?.id == "network")
 
 // A saved Mac's sightings by Mac ID, as StreamClient.recomputeMacs keeps them (savedSightings) and
 // reconnectIfListed passes them (review fix, 2026-09-25): the Mac listed at the connect and at one

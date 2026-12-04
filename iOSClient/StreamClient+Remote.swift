@@ -521,7 +521,7 @@ extension StreamClient {
                 r.nextRemoteAt = ProcessInfo.processInfo.systemUptime + DiscoveryPolicy.remoteRetryDelay(afterFailures: r.remoteFailures)
                 status = "Reconnecting to \(name) remotely…"
             }
-            reconnect = r.remoteOnly && !r.remoteAllowed ? nil : r
+            reconnect = r.dialReason.canContinueRecovery(remoteAllowed: r.remoteAllowed) ? r : nil
             reconnectIfListed()
         case .afterPairing:
             afterPairingWatch?.cancel()
@@ -642,8 +642,7 @@ extension StreamClient {
     /// name saw (`openKeys`, the review of #255).
     private func lostReconnect(session s: Session?, saved: SavedMac?, name: String, remoteAllowed: Bool,
                                afterQuit: Bool = false) -> Reconnect? {
-        let remoteOnly = s?.why?.staysRemote == true
-        guard !remoteOnly || remoteAllowed else { return nil }
+        guard let reason = DiscoveryPolicy.reconnectReason(after: s?.why, remoteAllowed: remoteAllowed) else { return nil }
         let bonjour = s?.bonjourName ?? saved?.bonjourName
         let earlier = bonjour.flatMap { openKeys[$0] }
         let openKey = DiscoveryPolicy.reconnectKey(lost: s?.home, earlier: earlier)
@@ -654,8 +653,8 @@ extension StreamClient {
         #endif
         return Reconnect(macID: saved?.macID, bonjourName: bonjour, name: name,
                          lostAt: ProcessInfo.processInfo.systemUptime, pathAtLoss: pathSignature,
-                         remoteAllowed: remoteAllowed, remoteOnly: remoteOnly,
-                         rememberedDirect: !remoteOnly && (bonjour.map { directWirelessMacs.contains($0) } ?? false),
+                         remoteAllowed: remoteAllowed, dialReason: reason,
+                         rememberedDirect: bonjour.map { directWirelessMacs.contains($0) } ?? false,
                          afterQuit: afterQuit, openKey: openKey)
     }
 
@@ -692,15 +691,15 @@ extension StreamClient {
             return DiscoveryPolicy.reconnectMatches(savedID: r.macID, bonjourName: r.bonjourName, rowMacID: m.macID,
                                                     rowName: m.name, rowCarriesTag: m.carriesTag)
         }
-        let network = r.remoteOnly ? nil : macs.first { $0.route == .network && matches($0) }
-        let direct = r.remoteOnly ? nil : macs.first { $0.route == .direct && matches($0) }
+        let network = macs.first { $0.route == .network && matches($0) }
+        let direct = macs.first { $0.route == .direct && matches($0) }
         // The network's sightings are by the name it lists: the Direct row's, else the name last
         // used with the Mac.
         let listedName = direct?.name ?? r.bonjourName
         let choice = DiscoveryPolicy.reconnectRow(network: network, networkSince: network.flatMap { sightings.since[$0.name] },
                                                   direct: direct, directSince: direct.flatMap { directSince[$0.name] },
                                                   networkLeftAt: listedName.flatMap { sightings.leftAt[$0] },
-                                                  quitAt: r.afterQuit ? r.lostAt : nil, now: now)
+                                                  quitAt: r.afterQuit ? r.lostAt : nil, reason: r.dialReason, now: now)
         if let mac = choice.take, mac.endpoint != nil {
             // The row's door decides whether the reconnect dials it at all (DiscoveryPolicy.homeDial,
             // never an ask): a Mac that removed this device, or an unsaved one that requires
@@ -792,14 +791,14 @@ extension StreamClient {
         if let id = r.macID, r.remoteAllowed, savedMac(id) != nil, !dialingAutomatically {
             if now >= r.lostAt + DiscoveryPolicy.redialWindow {
                 r.remoteAllowed = false
-                reconnect = r.remoteOnly ? nil : r
+                reconnect = r.dialReason.canContinueRecovery(remoteAllowed: false) ? r : nil
                 status = "Stopped trying to reach \(r.name). Tap it to try again."
             } else {
                 let due = DiscoveryPolicy.remoteDialDue(listed: network != nil || direct != nil, lostAt: r.lostAt,
-                                                        networkLeftAt: r.remoteOnly ? nil : savedSightings.leftAt[id], rememberedDirect: r.rememberedDirect,
-                                                        pathChangedSinceLoss: pathSignature != r.pathAtLoss, now: now)
+                                                        networkLeftAt: savedSightings.leftAt[id], rememberedDirect: r.rememberedDirect,
+                                                        pathChangedSinceLoss: pathSignature != r.pathAtLoss, reason: r.dialReason, now: now)
                 if due.dial, now >= r.nextRemoteAt {
-                    dialSaved(id, why: r.remoteOnly ? .automaticRemote : .automatic)
+                    dialSaved(id, why: r.dialReason)
                     return true
                 }
                 let next = due.dial ? r.nextRemoteAt : due.recheckAt

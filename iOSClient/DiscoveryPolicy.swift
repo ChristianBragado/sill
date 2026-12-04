@@ -307,9 +307,11 @@ enum DiscoveryPolicy {
     /// before (`networkSince`, `directSince`) is the Mac's old registration, which outlives the
     /// goodbye by about a second: it is not taken until `quitWait` has passed, so the words "‹Mac›
     /// quit Sill…" stay instead of a dial to a Mac that is going. A row listed again since the quit
-    /// (Sill is back) is taken by the rules above.
+    /// (Sill is back) is taken by the rules above. Connect Remotely recoveries skip both rows.
     static func reconnectRow<Row>(network: Row?, networkSince: Double? = nil, direct: Row?, directSince: Double?, networkLeftAt: Double?,
-                                  quitAt: Double? = nil, now: Double) -> (take: Row?, recheckAt: Double?) {
+                                  quitAt: Double? = nil, reason: DialReason = .automatic,
+                                  now: Double) -> (take: Row?, recheckAt: Double?) {
+        guard !reason.staysRemote else { return (nil, nil) }
         if let quitAt, now < quitAt + quitWait {
             let fresh = { (since: Double?) -> Bool in since.map { $0 > quitAt } ?? false }
             let choice = reconnectRow(network: fresh(networkSince) ? network : nil, direct: fresh(directSince) ? direct : nil,
@@ -382,9 +384,10 @@ enum DiscoveryPolicy {
     /// connect screen's order), those not refused (`known.refused`) whose door a pinned dial takes
     /// (`moveHomeTrust`: a plain door is passed over, not the end of the look), the fewest tries
     /// first, then that order: a row whose moves did not complete gives the next try to another. Nil:
-    /// no move; the session stays remote.
+    /// no move; the session stays remote. An explicit remote choice also stays remote after recovery.
     static func moveHomeRow(rows: [(id: String, door: HomeDoor)], known: HomeRows, revoked: Bool, newKey: Bool,
-                            savedPin: Data?) -> (id: String, trust: HomeTrust)? {
+                            savedPin: Data?, reason: DialReason? = nil) -> (id: String, trust: HomeTrust)? {
+        guard reason?.staysRemote != true else { return nil }
         var best: (id: String, trust: HomeTrust, tries: Int)?
         for row in rows where !known.refused.contains(row.id) {
             guard let trust = moveHomeTrust(door: row.door, revoked: revoked, newKey: newKey, savedPin: savedPin) else { continue }
@@ -831,6 +834,23 @@ enum DiscoveryPolicy {
 
     // MARK: Saved Macs away from home (docs/remote-access-plan.md §7.3–7.4)
 
+    /// Why a remote dial was made. The reason stays with its winning session.
+    enum DialReason: Equatable {
+        case tap, automatic, connectRemotely, automaticRemote, afterPairing, launchArgument
+
+        var isAutomatic: Bool { self == .automatic || self == .automaticRemote }
+        var staysRemote: Bool { self == .connectRemotely || self == .automaticRemote }
+
+        /// Ordinary recovery can still use local rows after remote access is refused or expires.
+        func canContinueRecovery(remoteAllowed: Bool) -> Bool { remoteAllowed || !staysRemote }
+    }
+
+    /// Each loss carries an explicit remote choice into the next automatic dial.
+    static func reconnectReason(after reason: DialReason?, remoteAllowed: Bool) -> DialReason? {
+        let next: DialReason = reason?.staysRemote == true ? .automaticRemote : .automatic
+        return next.canContinueRecovery(remoteAllowed: remoteAllowed) ? next : nil
+    }
+
     /// A saved Mac that no browser lists shows as a Remote row once the network has had this long.
     static let remoteWait = 3.0
     /// After a session ends by itself, automatic remote dials stop this long after the loss.
@@ -853,9 +873,14 @@ enum DiscoveryPolicy {
     /// a Direct row, for a Mac remembered with Direct Wireless on), and not within `networkGrace` of
     /// the network last listing it, the moment its row went (`NetworkSightings.leftAt`; a Mac the
     /// network listed moments ago is taken to be blinking, not gone) unless this device's path
-    /// changed since the loss (it left home, or Wi‑Fi became cellular).
+    /// changed since the loss (it left home, or Wi‑Fi became cellular). Explicit remote recovery
+    /// ignores local sightings and starts after the usual remote wait.
     static func remoteDialDue(listed: Bool, lostAt: Double, networkLeftAt: Double?, rememberedDirect: Bool,
-                              pathChangedSinceLoss: Bool, now: Double) -> (dial: Bool, recheckAt: Double?) {
+                              pathChangedSinceLoss: Bool, reason: DialReason = .automatic,
+                              now: Double) -> (dial: Bool, recheckAt: Double?) {
+        let listed = !reason.staysRemote && listed
+        let rememberedDirect = !reason.staysRemote && rememberedDirect
+        let networkLeftAt = reason.staysRemote ? nil : networkLeftAt
         guard !listed, now < lostAt + redialWindow else { return (false, nil) }
         var due = lostAt + (rememberedDirect ? directWait : remoteWait)
         if !pathChangedSinceLoss, let left = networkLeftAt { due = max(due, left + networkGrace) }
