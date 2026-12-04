@@ -793,7 +793,9 @@ struct Glue {
         let at = placed ? "" : " where the pointer is"
         switch e {
         case .pointer(.move, _, _): log.append(left ? "left drag" : right ? "right drag" : "move")
-        case .pointer(.leftDown, _, _): left = true; log.append("left down")
+        case .pointer(.leftDown, _, _), .pointer(.leftDragDown, _, _):
+            left = true
+            log.append("left down")
         case .pointer(.leftUp, _, _): left = false; log.append("left up" + at)
         case .pointer(.rightDown, _, _): right = true; log.append("right down")
         case .pointer(.rightUp, _, _): right = false; log.append("right up" + at)
@@ -935,7 +937,9 @@ struct Board {
         switch e {
         case .pointer(.move, _, _):
             posted.append(Posted(what: leftOwner != nil ? "left drag" : rightOwner != nil ? "right drag" : "move", device: d, up: false, thing: "pointer"))
-        case .pointer(.leftDown, _, _): leftOwner = d; posted.append(Posted(what: "left down", device: d, up: false, thing: "left"))
+        case .pointer(.leftDown, _, _), .pointer(.leftDragDown, _, _):
+            leftOwner = d
+            posted.append(Posted(what: "left down", device: d, up: false, thing: "left"))
         case .pointer(.leftUp, _, _): leftOwner = nil; posted.append(Posted(what: "left up" + at, device: d, up: true, thing: "left"))
         case .pointer(.rightDown, _, _): rightOwner = d; posted.append(Posted(what: "right down", device: d, up: false, thing: "right"))
         case .pointer(.rightUp, _, _): rightOwner = nil; posted.append(Posted(what: "right up" + at, device: d, up: true, thing: "right"))
