@@ -15,3 +15,4 @@ The gray picture is a mock source with a pointer. This harness does not connect 
 The production entry is the stream's Keyboard button. Choose Trackpad to use the separate pad,
 System for composition or dictation, or the down chevron to return to the stream controls.
 Hold an accent-capable letter such as e. Slide to an accent and release, or lift on the original key and tap a choice. Tap away to cancel. The letter also offers accent actions to VoiceOver.
+On the full cover, a short tap on a modifier keeps it down for the next key. Tap it again to cancel. Holding a modifier while tapping another key still works as a chord.

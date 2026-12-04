@@ -176,6 +176,7 @@ final class SharedKeyboardSurface: UIView {
         cover = actions
         if changed {
             cancelInput()
+            model.latchesModifierTaps = actions != nil
             capsLock = false
             functionLayer = false
             buildKeys()
@@ -605,7 +606,7 @@ final class SharedKeyboardSurface: UIView {
         for (touch, point, target) in landings {
             nextID += 1
             ids[ObjectIdentifier(touch)] = nextID
-            apply(model.began(nextID, at: point, target: target))
+            apply(model.began(nextID, at: point, target: target, time: event?.timestamp ?? touch.timestamp))
         }
         if case let (touch, _, .key(key))? = landings.last, let id = ids[ObjectIdentifier(touch)] {
             armAccentHold(key, touch: id)
@@ -645,7 +646,7 @@ final class SharedKeyboardSurface: UIView {
             }
             apply(model.finishAccent(id, choosing: choice))
         }
-        apply(model.ended(positions))
+        apply(model.ended(positions, time: event?.timestamp ?? touches.map(\.timestamp).max() ?? 0))
         for touch in touches { ids.removeValue(forKey: ObjectIdentifier(touch)) }
         if ids.isEmpty && accentTray == nil { clearAccentSelection() }
         currentClient?.trackpadFingers(ids.count)

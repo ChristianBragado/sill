@@ -223,3 +223,44 @@ expect(board.began(28, at: .zero, target: .key("e")), [])
 precondition(board.beginAccent(28) == nil)
 expect(board.cancelAll(), [])
 print("Accent selection, cancellation, Shift, assistive action, pointer and drag arbitration passed.")
+
+// Only the full cover latches isolated modifier taps. Held and rolled chords stay momentary.
+var coverBoard = SharedKeyboardGestures()
+coverBoard.latchesModifierTaps = true
+let cmdDown = Event.modifier(cmd, down: true)
+let cmdUp = Event.modifier(cmd, down: false)
+
+expect(coverBoard.began(1, at: .zero, target: .modifier(cmd), time: 1), [cmdDown])
+expect(coverBoard.ended([1: .zero], time: 1.1), [])
+expect(coverBoard.began(2, at: .zero, target: .key("a")), [])
+expect(coverBoard.ended([2: .zero]), [.key("a"), cmdUp])
+expect(coverBoard.began(3, at: .zero, target: .key("a")), [])
+expect(coverBoard.ended([3: .zero]), [.key("a")])
+
+expect(coverBoard.began(4, at: .zero, target: .modifier(cmd), time: 2), [cmdDown])
+expect(coverBoard.ended([4: .zero], time: 2.1), [])
+expect(coverBoard.began(5, at: .zero, target: .modifier(cmd), time: 2.5), [])
+expect(coverBoard.ended([5: .zero], time: 2.6), [cmdUp])
+
+expect(coverBoard.began(6, at: .zero, target: .modifier(cmd), time: 3), [cmdDown])
+expect(coverBoard.ended([6: .zero], time: 3.6), [cmdUp])
+expect(coverBoard.began(7, at: .zero, target: .modifier(cmd), time: 4), [cmdDown])
+expect(coverBoard.ended([7: p(16)], time: 4.1), [cmdUp])
+
+expect(coverBoard.began(8, at: .zero, target: .modifier(cmd), time: 5), [cmdDown])
+expect(coverBoard.began(9, at: .zero, target: .key("a"), time: 5.1), [])
+expect(coverBoard.ended([8: .zero], time: 5.15), [cmdUp])
+expect(coverBoard.ended([9: .zero], time: 5.2), [cmdDown, .key("a"), cmdUp])
+
+expect(coverBoard.began(10, at: .zero, target: .modifier(cmd), time: 6), [cmdDown])
+expect(coverBoard.ended([10: .zero], time: 6.1), [])
+expect(coverBoard.cancelAll(), [cmdUp])
+expect(coverBoard.cancelAll(), [])
+
+// Overlapping letters cannot restore a modifier that the first letter already spent.
+expect(coverBoard.began(11, at: .zero, target: .modifier(cmd), time: 7), [cmdDown])
+expect(coverBoard.ended([11: .zero], time: 7.1), [])
+expect(coverBoard.began(12, at: .zero, target: .key("a")), [])
+expect(coverBoard.began(13, at: p(40), target: .key("b")), [])
+expect(coverBoard.ended([12: .zero, 13: p(40)]), [.key("a"), cmdUp, .key("b")])
+print("Full cover sticky modifier, next key, toggle off, hold, slide, rolled chord and cancellation passed.")

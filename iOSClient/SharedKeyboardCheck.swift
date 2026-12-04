@@ -259,6 +259,36 @@ final class SharedKeyboardCheck {
                                   .key(hidUsage: 0xE3, down: false, modifiers: 0)]
             }
 
+            if fullCover {
+                expectedCount += 3
+                let commandUsage: UInt16 = 0xE3
+                let cmdDown = InputEvent.key(hidUsage: commandUsage, down: true, modifiers: 1 << 20)
+                let cmdUp = InputEvent.key(hidUsage: commandUsage, down: false, modifiers: 0)
+                try tap("Command")
+                try tap("a")
+                try tap("a")
+                await check("Tap Command, then A, then a plain A") { events in
+                    events == [cmdDown, .key(hidUsage: 4, down: true, modifiers: 1 << 20),
+                               .key(hidUsage: 4, down: false, modifiers: 1 << 20), cmdUp, .text("a")]
+                }
+
+                try tap("Command")
+                try tap("Command")
+                try tap("a")
+                await check("Tapping Command again cancels the latch") { events in
+                    events == [cmdDown, cmdUp, .text("a")]
+                }
+
+                try tap("Command")
+                let previousSource = client.active
+                client.active = previousSource == .desktop ? .none : .desktop
+                client.active = previousSource
+                try tap("a")
+                await check("Changing the source releases a latched Command") { events in
+                    events == [cmdDown, cmdUp, .text("a")]
+                }
+            }
+
             let shift = try down("Shift"), pressed = try down("Primary click")
             view.touchesCancelled([shift, pressed], with: nil)
             await check("Cancel while Shift and primary are down") { events in

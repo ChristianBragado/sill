@@ -13,6 +13,11 @@ struct SharedKeyboardGestures {
             default: return false
             }
         }
+
+        fileprivate var isModifier: Bool {
+            if case .modifier = self { return true }
+            return false
+        }
     }
 
     enum Output: Equatable {
@@ -34,6 +39,7 @@ struct SharedKeyboardGestures {
         var position: CGPoint
         var pairOrigin: CGPoint
         let modifiersAtLanding: Set<UInt16>
+        let startedAt: TimeInterval
         var canTap = true
         var accentChoices: [String]?
     }
@@ -44,6 +50,7 @@ struct SharedKeyboardGestures {
 
     /// In surface points. Keep small keyboard jitter inside the tap, including on the lift event.
     var travel: CGFloat = 8
+    var latchesModifierTaps = false
     private var touches: [Int: Touch] = [:]
     private var motion = Motion.undecided
     private var latchedModifiers: Set<UInt16> = []
@@ -70,11 +77,15 @@ struct SharedKeyboardGestures {
     }
 
     /// IDs increase in landing order. For a batch of lands, deliver modifiers before buttons and keys.
-    mutating func began(_ id: Int, at point: CGPoint, target: Target) -> [Output] {
+    mutating func began(_ id: Int, at point: CGPoint, target: Target, time: TimeInterval = 0) -> [Output] {
         guard touches[id] == nil else { return [] }
         let alreadyHeld = isHeld(target)
+        let chord = latchesModifierTaps ? physicalModifiers : modifiers
         touches[id] = Touch(target: target, origin: point, position: point, pairOrigin: point,
-                            modifiersAtLanding: modifiers)
+                            modifiersAtLanding: chord, startedAt: time)
+        if latchesModifierTaps && touches.count > 1 {
+            for (finger, touch) in touches where touch.target.isModifier { touches[finger]?.canTap = false }
+        }
 
         switch target {
         case .modifier(let usage):
@@ -126,7 +137,8 @@ struct SharedKeyboardGestures {
         for (id, point) in positions {
             guard var touch = touches[id] else { continue }
             touch.position = point
-            if [.secondary, .drag, .cancel].contains(touch.target) && delta(point, touch.origin).length >= travel {
+            if ([.secondary, .drag, .cancel].contains(touch.target) || (latchesModifierTaps && touch.target.isModifier))
+                && delta(point, touch.origin).length >= travel {
                 touch.canTap = false
             }
             touches[id] = touch
@@ -167,7 +179,7 @@ struct SharedKeyboardGestures {
 
     /// Resolve final positions first. Commit simultaneous taps in landing order, with any ending
     /// modifiers and primary click still held. After a scroll, ignore its remaining finger until lift.
-    mutating func ended(_ positions: [Int: CGPoint]) -> [Output] {
+    mutating func ended(_ positions: [Int: CGPoint], time: TimeInterval = 0) -> [Output] {
         var out = moved(positions)
         let ids = positions.keys.filter { touches[$0] != nil }.sorted()
         let finishesMotionTouch = ids.contains { touches[$0]!.target.tracksMotion }
@@ -201,6 +213,15 @@ struct SharedKeyboardGestures {
             }
         }
         let held = modifiers
+        if latchesModifierTaps && !primary.isDown {
+            // An isolated short tap keeps the existing modifier down for one key. An overlapping
+            // contact, a slide, or a longer hold keeps its original momentary behavior.
+            for id in ids {
+                guard let touch = touches[id], touch.canTap, case .modifier(let usage) = touch.target,
+                      (0..<0.3).contains(time - touch.startedAt) else { continue }
+                if !latchedModifiers.insert(usage).inserted { latchedModifiers.remove(usage) }
+            }
+        }
         for id in ids { touches.removeValue(forKey: id) }
         let released = held.subtracting(modifiers)
         if (primary == .pressed || primary == .dragging)
