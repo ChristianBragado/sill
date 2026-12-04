@@ -160,6 +160,15 @@ struct PhonePortraitLayout: Equatable {
     /// Whether this is the Larger Picture arrangement (no thumbnails' row).
     var largerPicture: Bool { keyboard != nil }
 
+    /// Write shares the thumbnail row on the cover. Menus keeps its usual trailing position.
+    func coverWrite(menusVisible: Bool) -> (button: CGRect, strip: CGRect)? {
+        guard !largerPicture, menus.width >= 44, menus.height >= 44 else { return nil }
+        let button = menus.offsetBy(dx: menusVisible ? -(menus.width + Self.gap) : 0, dy: 0)
+        let remaining = CGRect(x: strip.minX, y: strip.minY,
+                               width: max(0, button.minX - Self.gap - strip.minX), height: strip.height)
+        return (button, remaining)
+    }
+
     /// Everything but the picture and the trackpad, top to bottom: 240 pt.
     static var fixedHeight: CGFloat {
         margin + margin + underPicture + band + buttonHeight + band + rowGap + stripHeight + rowGap + capHeight

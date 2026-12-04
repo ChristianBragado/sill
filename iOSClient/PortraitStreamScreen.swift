@@ -187,6 +187,8 @@ struct PortraitStreamScreen: View {
     /// own view, so a pinch redraws nothing else.
     let zoom: StreamZoomModel
     var uprightCover = false
+    var openWrite: (() -> Void)? = nil
+    var writeToWindow: ((UInt32) -> Void)? = nil
     var allowsCoverReading = false
     var pictureReady = false
     /// Full screen (docs/full-screen-plan.md; StreamScreen's `chrome`): nothing but the picture, at `room` (in
@@ -638,9 +640,18 @@ struct PortraitStreamScreen: View {
     /// thumbnail and more on every phone.
     private func phoneRow2(_ layout: PhonePortraitLayout) -> some View {
         let menus = client.menus.hasMenus
-        let strip = menus ? layout.stripBesideMenus : layout.strip
+        let write = openWrite == nil ? nil : layout.coverWrite(menusVisible: menus)
+        let strip = write?.strip ?? (menus ? layout.stripBesideMenus : layout.strip)
         return ZStack(alignment: .topLeading) {
             windowStrip.frame(width: strip.width, height: strip.height)
+            if let openWrite, let write {
+                barButton(open: false, symbol: "text.cursor", label: "Write", width: write.button.width,
+                          accessibilityLabel: "Write", action: openWrite)
+                    .accessibilityHint(client.active == .desktop ? "Choose a window to receive your text."
+                                       : "Draft text here before sending it to the Mac.")
+                    .accessibilityIdentifier("cover-write")
+                    .offset(x: write.button.minX - layout.strip.minX, y: write.button.minY - layout.strip.minY)
+            }
             if menus {
                 MacMenuButton(client: client, width: layout.menus.width, height: layout.menus.height,
                               radius: metrics.buttonRadius, iconSize: metrics.buttonIcon, spacing: metrics.buttonSpacing,
@@ -743,7 +754,10 @@ struct PortraitStreamScreen: View {
             .tourTarget(.trackpad)
     }
 
-    private var drawer: some View { AppDrawer(client: client, drawerOpen: $drawerOpen) }
+    private var drawer: some View {
+        AppDrawer(client: client, drawerOpen: $drawerOpen,
+                  movesAccessibilityFocus: writeToWindow != nil, writeToWindow: writeToWindow)
+    }
 
     private var settingsPanel: some View {
         HostSettingsPanel(client: client, close: { setSettings(false, true) }, pairThisDevice: pairThisDevice,

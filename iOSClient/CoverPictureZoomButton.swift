@@ -173,7 +173,7 @@ struct CoverPictureZoomButton: View {
 
     var body: some View {
         CoverZoomControl(scale: zoom.zoom.scale, reading: reading, width: width, height: height, enabled: enabled) { level in
-            client.cancelCoverWindowReading()
+            client.cancelCoverWindowPick()
             zoom.setPictureZoom(level, video: client.videoSize, documentWindow: showsDocumentWindow)
         }
     }
@@ -184,7 +184,7 @@ struct CoverPictureZoomButton: View {
         return .init(title: window ? "Focus" : "Read",
                      symbol: window ? "text.magnifyingglass" : "arrow.up.left.and.arrow.down.right",
                      hint: window ? "Magnify the window near your last tap." : "Magnify the desktop near the pointer.") {
-            client.cancelCoverWindowReading()
+            client.cancelCoverWindowPick()
             zoom.startReading(.init(intent: client.readingIntent, pointer: client.readingPointer, kind: window ? .window : .desktop),
                               video: client.videoSize, logicalSize: client.readingSize)
         }

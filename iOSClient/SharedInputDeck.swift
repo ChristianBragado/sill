@@ -38,6 +38,7 @@ struct SharedInputDeck<Picture: View>: View {
                 sharedLayout
             }
         }
+        .onAppear { draftToken = client.activeCompositionDraft }
         .onChange(of: drawerOpen) { wasOpen, open in
             if wasOpen && !open && canNavigate { appsFocused = true }
         }
@@ -139,7 +140,8 @@ struct SharedInputDeck<Picture: View>: View {
             Spacer(minLength: 0)
             if mode == .keyboard {
                 if draftToken == nil && client.canCompose {
-                    control("Compose", symbol: "text.cursor", accessibilityLabel: "Compose text", action: openDraft)
+                    control("Write", symbol: "text.cursor", accessibilityLabel: "Write", action: openDraft)
+                        .accessibilityHint("Draft text here before sending it to the Mac.")
                         .accessibilityIdentifier("shared-input-compose")
                 }
                 control("Trackpad", symbol: "rectangle.dashed", accessibilityLabel: "Switch to Trackpad") {

@@ -768,7 +768,21 @@ for width: CGFloat in [382, 320] {
             && near(cover.buttons[L.Button.apps.rawValue].maxX + L.gap, zoom.minX)
             && near(zoom.maxX + L.gap, cover.buttons[L.Button.keyboard.rawValue].minX)
             && cover.stripBesideMenus.width >= 80 && cover.menus.width >= 44)
+    let write = cover.coverWrite(menusVisible: false)
+    check("The \(width) pt cover gives Write the empty Menus slot when there are no menus",
+          write?.button == cover.menus && write?.strip == cover.stripBesideMenus)
+    if let writeAndMenus = cover.coverWrite(menusVisible: true) {
+        check("The \(width) pt cover keeps Write and Menus at full size beside the thumbnail strip",
+              cover.strip.contains(writeAndMenus.button) && writeAndMenus.button.width >= 44 && writeAndMenus.button.height >= 44
+                && near(writeAndMenus.button.maxX + L.gap, cover.menus.minX)
+                && near(writeAndMenus.strip.maxX + L.gap, writeAndMenus.button.minX)
+                && writeAndMenus.strip.width - 2 * L.stripInset >= (width == 382 ? 2 * 80 + 12 : 80))
+    } else {
+        check("The \(width) pt cover has a Write slot beside Menus", false)
+    }
 }
+check("Write does not shrink to a tiny target on a narrow layout", L(size: CGSize(width: 270, height: 540)).coverWrite(menusVisible: true) == nil)
+check("Larger Picture's toolbar keeps its existing layout", L(size: pro.container, keyboard: 301).coverWrite(menusVisible: true) == nil)
 
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

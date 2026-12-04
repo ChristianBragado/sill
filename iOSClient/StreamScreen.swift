@@ -200,6 +200,7 @@ final class DeviceIdleTimer {
 struct StreamScreen: View {
     @ObservedObject var client: StreamClient
     @State private var drawerOpen = false
+    @State private var choosingWriteWindow = false
     @State private var keyboardShown = false
     @State private var inputDeck: SharedInputMode?
     /// Modifiers held down by the portrait key row until the next key, character or click uses
@@ -406,22 +407,29 @@ struct StreamScreen: View {
                 .onChange(of: isUprightCover(duo, posture: posture), initial: true) { previouslyAvailable, available in
                     zoom.setCoverSheetFraming(available)
                     if previouslyAvailable && !available {
-                        client.cancelCoverWindowReading()
+                        client.cancelCoverWindowPick()
                         zoom.resetReading()
+                        if choosingWriteWindow { drawerOpen = false }
                     }
                 }
                 .onChange(of: client.activeSheetParent, initial: true) { _, parent in
                     zoom.showAttachedSheet(parent.flatMap { client.active == .window($0) ? $0 : nil })
                 }
-                .onChange(of: client.coverReadingReady) { _, windowID in
-                    guard let windowID, isUprightCover(duo, posture: posture) else { return }
+                .onChange(of: client.coverWindowReady) { _, ready in
+                    guard let ready, isUprightCover(duo, posture: posture) else { return }
                     // Let a simultaneous source change reset the old crop first.
                     DispatchQueue.main.async {
-                        guard client.coverReadingReady == windowID, client.focusedCatalogWindowID == windowID else { return }
-                        client.cancelCoverWindowReading()
-                        guard client.activeSheetParent == nil, !zoom.zoom.isZoomed else { return }
-                        zoom.startReading(.init(intent: nil, pointer: nil, kind: .windowBeginning),
-                                          video: client.videoSize, logicalSize: client.readingSize)
+                        guard client.coverWindowReady == ready, client.focusedCatalogWindowID == ready.windowID else { return }
+                        client.cancelCoverWindowPick()
+                        switch ready.action {
+                        case .read:
+                            guard client.activeSheetParent == nil, !zoom.zoom.isZoomed else { return }
+                            zoom.startReading(.init(intent: nil, pointer: nil, kind: .windowBeginning),
+                                              video: client.videoSize, logicalSize: client.readingSize)
+                        case .write:
+                            guard inputDeck == nil, !drawerOpen, !settingsOpen, !menusOpen, tour == nil, !overlayShown else { return }
+                            openCoverDraft()
+                        }
                     }
                 }
                 // The clipboard's chip on screen or not: its 20 s run only while it is, and VoiceOver
@@ -542,7 +550,7 @@ struct StreamScreen: View {
                 scaleOpen = false
                 windowMenu = nil
                 client.invalidateEditingTarget()
-                client.cancelCoverWindowReading()
+                client.cancelCoverWindowPick()
             }
         }
         // One thing open at a time: the Aa ruler and a thumbnail's traffic lights put the Settings
@@ -581,7 +589,7 @@ struct StreamScreen: View {
         // A cable or Wi-Fi handover replaces the connection even while connected stays true.
         // A fit measurement waiting for the old connection must run again for the new one.
         .onChange(of: client.connectedAt) { _, mark in
-            client.cancelCoverWindowReading()
+            client.cancelCoverWindowPick()
             zoom.resetReading()
             client.clearReadingIntent()
             if mark != nil { sendViewport() }
@@ -656,7 +664,10 @@ struct StreamScreen: View {
         .onChange(of: pictureReady, initial: true) { _, ready in if ready { pictureCame() } }
         // The bar's own controls used, by a tap or by VoiceOver, Switch Control, Voice Control or
         // Full Keyboard Access (none of which makes a touch): something happening, for its rule.
-        .onChange(of: drawerOpen) { _, _ in client.noteAction() }
+        .onChange(of: drawerOpen) { _, open in
+            if !open { choosingWriteWindow = false }
+            client.noteAction()
+        }
         .onChange(of: settingsOpen) { _, _ in client.noteAction() }
         .onChange(of: keyboardShown) { _, _ in client.noteAction() }
         .onChange(of: scaleOpen) { _, _ in client.noteAction() }
@@ -1487,12 +1498,38 @@ struct StreamScreen: View {
 
     private func openKeyboard() {
         if keyboardShown { overlay.toggleKeyboard(); return }
+        showSharedKeyboard()
+    }
+
+    private func showSharedKeyboard() {
         closeWindowMenu()
         scaleOpen = false
         drawerOpen = false
         latched = []
         client.noteAction()
         inputDeck = .keyboard
+    }
+
+    private var canOpenCoverWrite: Bool {
+        pictureReady && client.connected && !client.macLocked && (client.active == .desktop || client.canCompose)
+    }
+
+    private func openCoverWrite() {
+        guard canOpenCoverWrite else { return }
+        client.cancelCoverWindowPick()
+        if client.active == .desktop {
+            choosingWriteWindow = true
+            openDeckApps()
+        } else {
+            openCoverDraft()
+        }
+    }
+
+    private func openCoverDraft() {
+        guard client.canCompose else { return }
+        overlay.setKeyboard(shown: false)
+        guard client.beginCompositionDraft() != nil else { return }
+        showSharedKeyboard()
     }
 
     @ViewBuilder
@@ -1923,6 +1960,8 @@ struct StreamScreen: View {
                              largerKeyboard: largerKeyboard,
                              zoom: zoom,
                              uprightCover: uprightCover,
+                             openWrite: uprightCover && canOpenCoverWrite ? openCoverWrite : nil,
+                             writeToWindow: choosingWriteWindow ? { client.openCoverWindow($0, for: .write) } : nil,
                              allowsCoverReading: showsReading,
                              pictureReady: pictureReady,
                              hidden: hidden, room: room, preview: preview,
@@ -2342,7 +2381,7 @@ private struct StreamOverviewButton: View {
     var body: some View {
         if zoom.zoom.isZoomed {
             Button {
-                client.cancelCoverWindowReading()
+                client.cancelCoverWindowPick()
                 zoom.reset()
             } label: {
                 Label("Overview", systemImage: "arrow.down.right.and.arrow.up.left")
@@ -3001,6 +3040,7 @@ struct AppDrawer: View {
     @ObservedObject var client: StreamClient
     @Binding var drawerOpen: Bool
     var movesAccessibilityFocus = false
+    var writeToWindow: ((UInt32) -> Void)? = nil
     @Environment(\.readsCoverSearchResults) private var readsCoverSearchResults
     @State private var search = ""
     @State private var appID: String?
@@ -3015,7 +3055,7 @@ struct AppDrawer: View {
         let catalog = catalog
         let app = catalog.apps.first { $0.id == appID }
         VStack(spacing: 6) {
-            navigationTitle(app?.name ?? "Apps")
+            navigationTitle(app?.name ?? (writeToWindow == nil ? "Apps" : "Write in a window"))
             if let why = client.lockWhy, !client.lockView {
                 // The locked Mac sends no app catalog and launches nothing.
                 lockedLine(why)
@@ -3087,7 +3127,7 @@ struct AppDrawer: View {
 
     @ViewBuilder private func appRows(_ catalog: AppDrawerCatalog) -> some View {
         let openApps = catalog.apps.filter { matches($0.name) }
-        let closedApps = client.lockView ? [] : installedApps(excluding: Set(catalog.apps.map(\.id)))
+        let closedApps = client.lockView || writeToWindow != nil ? [] : installedApps(excluding: Set(catalog.apps.map(\.id)))
         let matchingWindows = catalog.matchingWindowTitles(search)
         if !matchingWindows.isEmpty {
             header("Windows")
@@ -3097,7 +3137,13 @@ struct AppDrawer: View {
         }
         if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            openApps.isEmpty, closedApps.isEmpty, matchingWindows.isEmpty {
-            Text("No matching apps or windows")
+            Text(writeToWindow == nil ? "No matching apps or windows" : "No matching open windows")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .padding(.top, 14)
+        }
+        if writeToWindow != nil && catalog.apps.isEmpty {
+            Text("Open a window on the Mac to write in it.")
                 .font(.subheadline)
                 .foregroundStyle(Palette.muted)
                 .padding(.top, 14)
@@ -3112,7 +3158,7 @@ struct AppDrawer: View {
                     AppIcon(image: client.icons[app.id], name: app.name, size: 32, radius: 9, fontSize: 12)
                 }
                 .contextMenu {
-                    if client.active == .desktop, app.windows.count == 1, let window = app.windows.first {
+                    if writeToWindow == nil, client.active == .desktop, app.windows.count == 1, let window = app.windows.first {
                         streamWindowAction(window)
                     }
                 }
@@ -3135,11 +3181,11 @@ struct AppDrawer: View {
 
     private func windowRow(_ window: WindowInfo, current: Bool, searchResult: Bool = false) -> some View {
         let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let read = AppDrawerCatalog.readsWindow(window, searchResult: searchResult, onReadingCover: readsCoverSearchResults,
-                                               source: client.active, desktopFitRequested: client.wantsDesktopFit)
+        let read = writeToWindow == nil && AppDrawerCatalog.readsWindow(window, searchResult: searchResult, onReadingCover: readsCoverSearchResults,
+                                                                        source: client.active, desktopFitRequested: client.wantsDesktopFit)
         return HStack(spacing: 0) {
             drawerWindow(window, title: title, current: current, searchResult: searchResult, read: read)
-            if client.active == .desktop && !client.macLocked {
+            if writeToWindow == nil, client.active == .desktop, !client.macLocked {
                 Button {
                     if read { select(window) } else { streamWindow(window) }
                 } label: {
@@ -3151,7 +3197,7 @@ struct AppDrawer: View {
                 .foregroundStyle(Palette.accent)
                 .accessibilityLabel(read ? "Show on Desktop" : "Stream only \(title.isEmpty ? window.appName : title)")
                 .accessibilityHint(read ? "Shows \(title.isEmpty ? window.appName : title) in the desktop view when available."
-                                        : "Opens a single window with Focus and Compose.")
+                                        : "Opens a single window with Focus and Write.")
             }
         }
     }
@@ -3170,7 +3216,7 @@ struct AppDrawer: View {
         DrawerRow(height: 50, highlighted: current, title: title.isEmpty ? "Untitled window" : title,
                   trailing: searchResult ? window.appName : nil, markedCurrent: current, action: {
                       if read {
-                          client.readCatalogWindow(window.id)
+                          client.openCoverWindow(window.id, for: .read)
                           cancel()
                       } else {
                           select(window)
@@ -3299,7 +3345,11 @@ struct AppDrawer: View {
     }
 
     private func select(_ window: WindowInfo) {
-        client.showCatalogWindow(window.id)
+        if let writeToWindow {
+            writeToWindow(window.id)
+        } else {
+            client.showCatalogWindow(window.id)
+        }
         cancel()
     }
 
