@@ -47,4 +47,18 @@ let atRightEdge = Window(id: 8, pid: parent.pid, frame: CGRect(x: -663, y: 569, 
 let edgeCrop = StageSheetCapture.crop(window: base, sheet: atRightEdge, display: display, scale: 1)
 expect(edgeCrop == CGRect(x: 136, y: 568, width: 664, height: 262), "padding at the display edge grows inward and keeps the sheet visible")
 
+let inPlace = CGRect(x: 160, y: 112, width: 656, height: 422)
+let pageSetup = CGRect(x: 157, y: 192, width: 663, height: 261)
+let cancel = CGRect(x: 661, y: 408, width: 68, height: 26)
+let ok = CGRect(x: 739, y: 408, width: 68, height: 26)
+expect(!inPlace.contains(pageSetup) && inPlace.contains(cancel) && inPlace.contains(ok)
+       && StageSheetCapture.fitsInPlace(pageSetup, in: inPlace),
+       "real in-place Page Setup has a 3-point left and 4-point right border overhang, with Cancel and OK inside the capture")
+expect(StageSheetCapture.fitsInPlace(pageSetup.insetBy(dx: 4, dy: 0), in: inPlace), "a fully contained in-place sheet is visible")
+expect(!StageSheetCapture.fitsInPlace(pageSetup.offsetBy(dx: 1, dy: 0), in: inPlace), "a right overhang beyond four points is refused")
+expect(!StageSheetCapture.fitsInPlace(pageSetup.offsetBy(dx: -2, dy: 0), in: inPlace), "a left overhang beyond four points is refused")
+expect(!StageSheetCapture.fitsInPlace(pageSetup.offsetBy(dx: 0, dy: 82), in: inPlace), "the horizontal allowance does not admit a clipped bottom edge")
+expect(!StageSheetCapture.fitsInPlace(CGRect(x: 157, y: 192, width: 2, height: 40), in: inPlace), "a sheet must overlap the physical capture")
+expect(!StageSheetCapture.fitsInPlace(.infinite, in: inPlace) && !StageSheetCapture.fitsInPlace(.zero, in: inPlace), "invalid sheet frames are refused")
+
 print("Stage sheet capture: \(checks) checks passed.")

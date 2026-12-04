@@ -1,11 +1,20 @@
 import Foundation
 
-/// Geometry for an Accessibility sheet attached to the selected window on the Sill display.
+/// Geometry for an Accessibility sheet attached to a streamed window.
 enum StageSheetCapture {
     struct Window: Equatable {
         let id: UInt32
         let pid: Int32
         let frame: CGRect
+    }
+
+    /// TextEdit's Page Setup sheet can extend a few points beyond the sides of its parent while
+    /// the in-place capture still shows the controls. Allow the measured horizontal allowance
+    /// without treating a substantially wider or vertically clipped sheet as in frame.
+    static func fitsInPlace(_ sheet: CGRect, in capture: CGRect) -> Bool {
+        let horizontalAllowance: CGFloat = 4
+        return valid(sheet) && valid(capture) && capture.intersects(sheet)
+            && capture.insetBy(dx: -horizontalAllowance, dy: 0).contains(sheet)
     }
 
     static func attachedWindow(to parent: Window, sheetFrame: CGRect, on display: CGRect, among windows: [Window]) -> Window? {

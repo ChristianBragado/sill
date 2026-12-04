@@ -259,7 +259,7 @@ final class WindowSizer {
             if read == .cannotComplete { incomplete = true }
             guard read == .success, role as? String == kAXSheetRole else { continue }
             guard let bounds = frame(of: child) else { incomplete = true; continue }
-            if !bounds.isEmpty, !bounds.isInfinite, capture.contains(bounds) { return true }
+            if StageSheetCapture.fitsInPlace(bounds, in: capture) { return true }
         }
         return incomplete || children.count > 32 ? nil : false
     }

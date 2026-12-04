@@ -3380,6 +3380,7 @@ package final class StreamCoordinator {
         let next = contained ? window.windowID : nil
         guard next != containedSheetParent else { return }
         containedSheetParent = next
+        print("In-place sheet \(contained ? "shown" : "dismissed") for window \(window.windowID)")
         broadcastList()
     }
 
