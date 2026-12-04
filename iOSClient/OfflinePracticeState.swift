@@ -46,6 +46,10 @@ struct PracticeEdit {
     static let original = "Bring the form to the pier."
     static let target = "Bring the map to the pier."
     static let typo = 10..<14
+    private static let selectInstruction = "Tap “form” in the note to select it."
+    private static let typeInstruction = "Type “map” on the keyboard."
+    private static let correctInstruction = "Make the note say “Bring the map to the pier.”"
+    static let editingInstructions = [selectInstruction, typeInstruction, correctInstruction]
 
     private(set) var text = Array(original)
     private(set) var selection = typo.upperBound..<typo.upperBound
@@ -56,9 +60,9 @@ struct PracticeEdit {
 
     var instruction: String {
         if isCorrect { return "The sentence now says to bring the map." }
-        if canReset { return "Make the note say “Bring the map to the pier.”" }
-        if selection == Self.typo { return "Type “map” on the keyboard." }
-        return "Tap “form” in the note to select it."
+        if canReset { return Self.correctInstruction }
+        if selection == Self.typo { return Self.typeInstruction }
+        return Self.selectInstruction
     }
 
     mutating func selectWord(at index: Int) {

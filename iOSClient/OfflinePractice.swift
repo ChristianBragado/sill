@@ -153,15 +153,7 @@ struct OfflinePractice: View {
                 ReadPracticeScene(model: reading, zoom: zoom, height: paneHeight,
                                   onRead: startReading, onLevel: chooseZoom, onAnswer: { reading.answer($0) })
             case .edit:
-                let instruction = Text(edit.instruction)
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.barLabel)
-                    .fixedSize(horizontal: false, vertical: true)
-                if typeSize.isAccessibilitySize {
-                    instruction
-                } else {
-                    instruction.lineLimit(2, reservesSpace: true)
-                }
+                editInstruction
                 EditPracticeScene(edit: edit, pointer: editPointer, onSelect: selectEdit)
                     .frame(height: paneHeight)
                     .overlay(alignment: .topTrailing) {
@@ -200,6 +192,30 @@ struct OfflinePractice: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var editInstruction: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                ZStack(alignment: .topLeading) {
+                    if !edit.isCorrect {
+                        // Text can wrap differently as the instruction changes. Keep the keys in place.
+                        ForEach(PracticeEdit.editingInstructions, id: \.self) { instruction in
+                            Text(instruction)
+                                .hidden()
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    Text(edit.instruction)
+                }
+            } else {
+                Text(edit.instruction)
+                    .lineLimit(2, reservesSpace: true)
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(Palette.barLabel)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func keyboard(for lesson: PracticeLesson) -> some View {

@@ -18,15 +18,25 @@ precondition(reading.step == .wholeView)
 precondition(reading.showWholeView())
 
 var edit = PracticeEdit()
+let selecting = edit.instruction
 precondition(!edit.canReset && edit.instruction.contains("select"))
 edit.selectWord(at: 11)
+let typing = edit.instruction
 precondition(edit.selection == PracticeEdit.typo && edit.instruction.contains("Type"))
-edit.apply(.text("map"))
+edit.apply(.text("m"))
+let correcting = edit.instruction
+precondition(edit.canReset && String(edit.text) == "Bring the m to the pier.")
+precondition(Set(PracticeEdit.editingInstructions) == Set([selecting, typing, correcting]))
+edit.apply(.text("a"))
+precondition(edit.instruction == correcting)
+edit.apply(.text("p"))
 precondition(edit.isCorrect)
+precondition(!PracticeEdit.editingInstructions.contains(edit.instruction))
 edit.apply(.key(hidUsage: 0x2A, down: true, modifiers: 0))
 precondition(!edit.isCorrect && edit.canReset && !edit.instruction.contains("form"))
 
 edit = PracticeEdit()
+precondition(edit.instruction == selecting)
 for _ in "form" { edit.apply(.key(hidUsage: 0x2A, down: true, modifiers: 0)) }
 for letter in "map" { edit.apply(.text(String(letter))) }
 precondition(edit.isCorrect)
