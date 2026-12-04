@@ -270,12 +270,12 @@ struct SharedKeyboardGestures {
     }
 
     /// An accent hold can claim one stationary letter, before pointer or drag movement starts.
-    mutating func beginAccent(_ id: Int) -> [String]? {
+    mutating func beginAccent(_ id: Int, capsLock: Bool = false) -> [String]? {
         guard !primary.isDown, motion == .undecided, touches.count == physicalModifiers.count + 1,
               let touch = touches[id], touch.canTap, case .key(let key) = touch.target else { return nil }
         let flags = modifiers.union(touch.modifiersAtLanding)
         guard flags.isSubset(of: Self.shiftKeys) else { return nil }
-        let choices = Self.accents(for: key, uppercase: !flags.isEmpty)
+        let choices = Self.accents(for: key, uppercase: !flags.isEmpty != capsLock)
         guard !choices.isEmpty else { return nil }
         touches[id]?.accentChoices = choices
         touches[id]?.canTap = false

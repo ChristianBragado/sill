@@ -170,6 +170,8 @@ final class SharedKeyboardSurface: UIView {
         cover = actions
         if changed {
             cancelInput()
+            capsLock = false
+            functionLayer = false
             buildKeys()
         }
         guard let actions else { return }
@@ -642,7 +644,7 @@ final class SharedKeyboardSurface: UIView {
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.allowsAccents, let window = self.window,
                   let cap = self.buttons[.key(key)],
-                  let choices = self.model.beginAccent(touch) else { return }
+                  let choices = self.model.beginAccent(touch, capsLock: self.capsLock) else { return }
             self.presentAccentTray(choices, for: key, touch: touch, above: cap, in: window)
         }
         accentHold = work
@@ -728,17 +730,17 @@ final class SharedKeyboardSurface: UIView {
 
     private func refreshAccentActions() {
         let shift: Bool? = allowsAccents && !model.primary.isDown && held.subtracting(.shift).isEmpty
-            ? held.contains(.shift) : nil
+            ? (held.contains(.shift) != capsLock) : nil
         guard shift != accentActionShift else { return }
         accentActionShift = shift
         for (target, button) in buttons {
-            guard case .key(let key) = target else { continue }
+            guard case .key(let key) = target, !SharedKeyboardGestures.accents(for: key, uppercase: false).isEmpty else { continue }
             let choices = shift.map { SharedKeyboardGestures.accents(for: key, uppercase: $0) } ?? []
             button.accessibilityHint = choices.isEmpty ? nil : "Accent choices are available in Actions."
             button.accessibilityCustomActions = choices.map { choice in
                 UIAccessibilityCustomAction(name: "Type \(choice)") { [weak self] _ in
                     guard let self, self.allowsAccents else { return false }
-                    let events = self.model.activateAccent(choice, for: key)
+                    let events = self.model.activateAccent(choice, for: key, uppercase: shift)
                     if !events.isEmpty { self.clearAccentSelection() }
                     self.apply(events)
                     self.refreshCaps()

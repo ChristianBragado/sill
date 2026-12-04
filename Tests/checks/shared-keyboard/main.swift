@@ -197,6 +197,17 @@ expect(board.activateAccent("é", for: "e"), [])
 expect(board.activateAccent("É", for: "e"), [.modifier(shift, down: false), .accent("É")])
 expect(board.activateAccent("é", for: "e"), [.accent("é")])
 
+// The full keyboard's Caps Lock inverts the case shown by the accent picker.
+expect(board.began(29, at: .zero, target: .key("e")), [])
+precondition(board.beginAccent(29, capsLock: true)?.first == "É")
+expect(board.finishAccent(29, choosing: "É"), [.accent("É")])
+expect(board.ended([29: .zero]), [])
+expect(board.began(30, at: .zero, target: .modifier(shift)), [.modifier(shift, down: true)])
+expect(board.began(31, at: .zero, target: .key("e")), [])
+precondition(board.beginAccent(31, capsLock: true)?.first == "é")
+expect(board.finishAccent(31, choosing: "é"), [.modifier(shift, down: false), .accent("é"), .modifier(shift, down: true)])
+expect(board.ended([31: .zero, 30: .zero]), [.modifier(shift, down: false)])
+
 // A chord or Finder's held button keeps its normal input path.
 expect(board.began(24, at: .zero, target: .modifier(cmd)), [.modifier(cmd, down: true)])
 expect(board.began(25, at: .zero, target: .key("e")), [])
