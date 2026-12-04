@@ -899,7 +899,12 @@ final class StreamClient: ObservableObject {
 
     // Sessions and reconnecting (main thread; StreamClient+Remote.swift).
     /// Why a remote dial was made: its failure copy and its retries depend on it.
-    enum DialReason: Equatable { case tap, automatic, connectRemotely, afterPairing, launchArgument }
+    enum DialReason: Equatable {
+        case tap, automatic, connectRemotely, automaticRemote, afterPairing, launchArgument
+
+        var isAutomatic: Bool { self == .automatic || self == .automaticRemote }
+        var staysRemote: Bool { self == .connectRemotely || self == .automaticRemote }
+    }
 
     /// The current connection's facts: set when it starts, cleared when it ends.
     struct Session {
@@ -947,6 +952,8 @@ final class StreamClient: ObservableObject {
         var pathAtLoss: String
         /// False after goodbye `remoteOff` or `internetOff`: the rows only.
         var remoteAllowed: Bool
+        /// The lost session started with Connect Remotely, so local rows cannot take over.
+        let remoteOnly: Bool
         var rememberedDirect: Bool
         var desktopFit: DesktopFitResume?
         var remoteFailures = 0
@@ -2366,7 +2373,7 @@ final class StreamClient: ObservableObject {
     /// fewest tries go first, so a look-alike replaying the tag cannot keep the session from the Mac's
     /// own row (the merge's review, 2026-10-08). The Mac then runs the home quality in one restart,
     /// at this device's full rate (docs/remote-bundle-plan.md §7). Never
-    /// for a session made with Connect Remotely (it tests the VPN path from home), never to a Direct
+    /// for a session made with Connect Remotely or recovered from it, never to a Direct
     /// row (not home), never beside another move, and not before the session's first window list and
     /// its own verified kind 18. Main thread.
     func moveHomeIfListed() {
@@ -2374,7 +2381,7 @@ final class StreamClient: ObservableObject {
         homeMoveCheck = nil
         // A row no longer listed is forgotten, its refusal and its tries: listed again, it is tried afresh.
         homeMoveRows = homeMoveRows.keeping(listed: Set(macs.filter { $0.route == .network }.map(\.id)))
-        guard connected, let s = session, s.route.isRemote, s.why != .connectRemotely, sessionListed, moving == nil, !sessionDead,
+        guard connected, let s = session, s.route.isRemote, s.why?.staysRemote != true, sessionListed, moving == nil, !sessionDead,
               connection != nil, homeInfo.latest != nil, let id = s.macID, let saved = savedMac(id) else { return }
         // Every network row whose tag names the session's saved Mac, by row: one not refused, at a door
         // that speaks TLS, dialed pinned to the saved Mac's key, never plain, never an ask (a plain door
