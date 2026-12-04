@@ -4,11 +4,13 @@ import StreamProtocol
 struct SharedKeyboardView: UIViewRepresentable {
     @ObservedObject var client: StreamClient
     var acceptsInput = true
+    var cover: CoverKeyboard.Actions?
     @Environment(\.scenePhase) private var scenePhase
 
     func makeUIView(context: Context) -> SharedKeyboardSurface { SharedKeyboardSurface() }
 
     func updateUIView(_ view: SharedKeyboardSurface, context: Context) {
+        view.configureCover(cover, client: client)
         view.bind(client, active: acceptsInput && scenePhase == .active && client.connected && !client.lockView)
     }
 
@@ -39,6 +41,16 @@ final class SharedKeyboardSurface: UIView {
 
     private final class CapButton: UIButton {
         var touchFrame = CGRect.zero
+        var face: CoverKeyFace?
+
+        override var isHighlighted: Bool {
+            didSet { if let face { face.transform = isHighlighted ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity } }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            face?.frame = bounds
+        }
 
         override var accessibilityFrame: CGRect {
             get {
@@ -49,20 +61,15 @@ final class SharedKeyboardSurface: UIView {
         }
     }
 
-    private struct Cap {
-        let target: Target
-        let title: String
-        let label: String
-        let weight: CGFloat
-        let symbol: String?
-        init(_ target: Target, _ title: String, label: String? = nil, weight: CGFloat = 1, symbol: String? = nil) {
-            self.target = target
-            self.title = title
-            self.label = label ?? title
-            self.weight = weight
-            self.symbol = symbol
-        }
-    }
+    private typealias Cap = KeyboardCap
+    private var cover: CoverKeyboard.Actions?
+    private var functionLayer = false
+    private var capsLock = false
+    private var modifierUsages = Set<UInt16>()
+    private var toolbarGroups: [UIView] = []
+    private let menuTrigger = MacMenuTriggerButton(type: .custom)
+    private var menuTop: MacMenuState.Top?
+    private var availableTools = Set<CoverKeyboard.Tool>()
 
     private struct PracticeDestination {
         var anchor: CGPoint
@@ -157,6 +164,31 @@ final class SharedKeyboardSurface: UIView {
 
     required init?(coder: NSCoder) { nil }
 
+    func configureCover(_ actions: CoverKeyboard.Actions?, client: StreamClient) {
+        let changed = (cover == nil) != (actions == nil)
+        let restoreFocus = cover?.restoreAppsFocus == false && actions?.restoreAppsFocus == true
+        cover = actions
+        if changed {
+            cancelInput()
+            buildKeys()
+        }
+        guard let actions else { return }
+        let available = Set(CoverKeyboard.Tool.allCases.filter(actions.isAvailable))
+        if available != availableTools {
+            availableTools = available
+            refreshCaps()
+        }
+        menuTrigger.onOpenChange = { open in DispatchQueue.main.async { actions.menuChanged(open) } }
+        menuTrigger.accessibilityLabel = "\(client.menus.app ?? "Mac") menus"
+        if menuTop != client.menus.top {
+            menuTop = client.menus.top
+            menuTrigger.menu = UIMenu(children: MacMenuElements.topMenus(client, barIdentifiers: false))
+        }
+        if restoreFocus, UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .layoutChanged, argument: buttons[.key(CoverKeyboard.Tool.apps.rawValue)])
+        }
+    }
+
     func bind(_ client: StreamClient, active: Bool) {
         if self.client !== client || session != client.connectedAt {
             cancelInput()
@@ -187,6 +219,7 @@ final class SharedKeyboardSurface: UIView {
             model = SharedKeyboardGestures()
             ids.removeAll()
             held = []
+            modifierUsages.removeAll()
         }
         setActive(active)
         if reset || presentedConfirmation != (model.primary.showsDrag && dragConfirmed) { refreshCaps() }
@@ -203,8 +236,13 @@ final class SharedKeyboardSurface: UIView {
     private func setActive(_ active: Bool) {
         if !active && self.active { cancelInput() }
         self.active = active
-        isUserInteractionEnabled = active
-        accessibilityElementsHidden = !active
+        isUserInteractionEnabled = active || cover != nil
+        accessibilityElementsHidden = !active && cover == nil
+        if cover != nil {
+            for (target, button) in buttons {
+                button.accessibilityElementsHidden = !active && tool(for: target) == nil
+            }
+        }
         refreshAccentActions()
     }
 
@@ -234,7 +272,7 @@ final class SharedKeyboardSurface: UIView {
         func characters(_ line: String) -> [Cap] {
             line.map { Cap(.key(String($0)), String($0)) }
         }
-        rows = [
+        rows = cover == nil ? [
             characters(numbers ? "1234567890" : "qwertyuiop"),
             characters(numbers ? "-=[]\\;'`/" : "asdfghjkl"),
             [Cap(.modifier(0xE1), "⇧", label: "Shift", weight: 1.45, symbol: "shift")] +
@@ -246,7 +284,18 @@ final class SharedKeyboardSurface: UIView {
              Cap(.key("\n"), "↵", label: "Return", weight: 1.6, symbol: "return")],
             [Cap(.primary, "Click", label: "Primary click"), Cap(.drag, "Drag"),
              Cap(.secondary, "Right click", label: "Secondary click")]
-        ]
+        ] : CoverKeyboard.rows(functions: functionLayer)
+        menuTrigger.removeFromSuperview()
+        toolbarGroups.forEach { $0.removeFromSuperview() }
+        toolbarGroups = cover == nil ? [] : (0..<3).map { index in
+            let group = UIView()
+            group.isUserInteractionEnabled = false
+            group.backgroundColor = index == 1 ? UIColor(red: 0.036, green: 0.051, blue: 0.083, alpha: 1) : CoverKeyboard.utility
+            group.layer.cornerCurve = .continuous
+            group.layer.cornerRadius = 12
+            insertSubview(group, at: 0)
+            return group
+        }
         for button in buttons.values { button.removeFromSuperview() }
         buttons.removeAll()
         for cap in rows.joined() {
@@ -259,7 +308,22 @@ final class SharedKeyboardSurface: UIView {
             button.accessibilityIdentifier = "shared-key-" + cap.label
             button.accessibilityLabel = cap.label
             button.accessibilityTraits = .keyboardKey
-            button.addAction(UIAction { [weak self] _ in self?.activate(cap.target) }, for: .primaryActionTriggered)
+            if let tool = tool(for: cap.target) {
+                button.accessibilityTraits = .button
+                button.addAction(UIAction { [weak self] _ in
+                    guard let actions = self?.cover, actions.isAvailable(tool) else { return }
+                    actions.perform(tool)
+                }, for: .primaryActionTriggered)
+                switch tool {
+                case .apps: button.accessibilityIdentifier = "shared-input-apps"
+                case .write: button.accessibilityIdentifier = "shared-input-compose"
+                case .split: button.accessibilityHint = "See the Mac while typing, pointing, or dragging."
+                case .system: button.accessibilityHint = "Use the dictation microphone on the iOS keyboard."
+                default: break
+                }
+            } else {
+                button.addAction(UIAction { [weak self] _ in self?.activate(cap.target) }, for: .primaryActionTriggered)
+            }
             if let symbol = cap.symbol {
                 button.setImage(UIImage(systemName: symbol), for: .normal)
             }
@@ -274,11 +338,27 @@ final class SharedKeyboardSurface: UIView {
             }
             addSubview(button)
             buttons[cap.target] = button
+            if cover != nil {
+                let face = CoverKeyFace()
+                button.face = face
+                button.addSubview(face)
+                if tool(for: cap.target) == .menus {
+                    menuTrigger.showsMenuAsPrimaryAction = true
+                    menuTrigger.preferredMenuElementOrder = .fixed
+                    addSubview(menuTrigger)
+                    button.isAccessibilityElement = false
+                }
+            }
         }
         presentedPrimary = nil
         accentActionShift = nil
         refreshCaps()
         setNeedsLayout()
+    }
+
+    private func tool(for target: Target) -> CoverKeyboard.Tool? {
+        guard cover != nil, case let .key(key) = target else { return nil }
+        return CoverKeyboard.Tool(rawValue: key)
     }
 
     private func refreshCaps() {
@@ -294,7 +374,7 @@ final class SharedKeyboardSurface: UIView {
             switch cap.target {
             case .key(let key) where key.count == 1 && key != " " && key != "\n" && key != "\u{8}":
                 special = false
-                title = SharedKeyTyping.legend(key, shift: shift)
+                title = SharedKeyTyping.legend(key, shift: key.first?.isLetter == true ? shift != capsLock : shift)
                 button.accessibilityLabel = title
             case .modifier(let usage):
                 selected = KeyModifiers.flag(forKey: usage).map { held.contains($0) } ?? false
@@ -308,13 +388,30 @@ final class SharedKeyboardSurface: UIView {
                 selected = highlights.contains(.cancel)
             default: break
             }
-            if cap.symbol == nil { button.setTitle(title, for: .normal) }
+            if cap.symbol == nil || button.face != nil { button.setTitle(title, for: .normal) }
             let ink = selected ? UIColor.black : UIColor(Palette.text)
             let inactive = (cap.target == .drag && (primary == .pressed || primary == .dragging))
                 || (cap.target == .primary && primary == .latched) || (cap.target == .secondary && primary == .pressed)
             button.setTitleColor(inactive ? UIColor(Palette.muted) : ink, for: .normal)
             button.tintColor = ink
-            button.backgroundColor = selected ? UIColor(Palette.accent) : UIColor(special ? Palette.control : Palette.thumbTitleBar)
+            if let face = button.face {
+                let tool = tool(for: cap.target)
+                let enabled = (tool.map { availableTools.contains($0) } ?? !inactive) && !(tool == .split && primary.isDown)
+                let layerSelected = (cap.target == .key(CoverKeyboard.function) && functionLayer)
+                    || (cap.target == .key(CoverKeyboard.caps) && capsLock)
+                if cap.target == .key(CoverKeyboard.caps) || cap.target == .key(CoverKeyboard.function) {
+                    button.accessibilityValue = layerSelected ? "On" : "Off"
+                }
+                if tool != nil { button.isEnabled = enabled }
+                if tool == .menus { menuTrigger.isEnabled = enabled }
+                button.backgroundColor = .clear
+                button.setTitleColor(.clear, for: .normal)
+                button.tintColor = .clear
+                face.update(cap, title: title, shifted: shift, selected: selected || layerSelected, enabled: enabled,
+                            toolbar: rows[0].contains(where: { $0.target == cap.target }), primary: primary, confirmed: confirmed)
+            } else {
+                button.backgroundColor = selected ? UIColor(Palette.accent) : UIColor(special ? Palette.control : Palette.thumbTitleBar)
+            }
         }
         if (presentedPrimary?.showsDrag ?? false) != primary.showsDrag {
             currentClient?.setSharedDragHeld(primary.showsDrag)
@@ -332,7 +429,7 @@ final class SharedKeyboardSurface: UIView {
         let latched = primary == .latched
         let state = confirmed ? "File picked up" : "Mouse held"
         let release = confirmed ? "Drop" : "Release"
-        hint.isHidden = dragging
+        hint.isHidden = dragging || cover != nil
         dragBadge.isHidden = !dragging
         let tint = UIColor(confirmed ? Palette.accent : Palette.muted)
         dragBadge.backgroundColor = UIColor(confirmed ? Palette.controlOpen : Palette.control)
@@ -354,8 +451,8 @@ final class SharedKeyboardSurface: UIView {
             .init(name: "Scroll up") { [weak self] _ in self?.accessScroll(-1) ?? false },
             .init(name: "Scroll down") { [weak self] _ in self?.accessScroll(1) ?? false }
         ]
-        let ordered = rows.joined().compactMap { buttons[$0.target] }
-        accessibilityElements = (ordered as [UIView]) + [dragging ? dragBadge : hint]
+        let ordered: [UIView] = rows.joined().compactMap { tool(for: $0.target) == .menus ? menuTrigger : buttons[$0.target] }
+        accessibilityElements = ordered + (dragging ? [dragBadge] : cover == nil ? [hint] : [])
         setNeedsLayout()
     }
 
@@ -366,6 +463,41 @@ final class SharedKeyboardSurface: UIView {
             previousSize = bounds.size
         }
         hitZones.removeAll(keepingCapacity: true)
+        if cover != nil {
+            extraPad.isHidden = true
+            hint.isHidden = true
+            let boxes = CoverKeyboard.boxes(rows, in: bounds)
+            let spans = [0...1, 2...8, 9...10]
+            for (index, group) in toolbarGroups.enumerated() {
+                let span = spans[index]
+                group.frame = boxes[0][span.lowerBound].union(boxes[0][span.upperBound]).insetBy(dx: 2, dy: 3)
+            }
+            for (rowIndex, row) in rows.enumerated() {
+                for (keyIndex, cap) in row.enumerated() {
+                    guard let button = buttons[cap.target] else { continue }
+                    let box = boxes[rowIndex][keyIndex]
+                    button.touchFrame = box
+                    button.frame = box.insetBy(dx: min(2.4, box.width * 0.048), dy: min(3.5, box.height * 0.06))
+                    if rowIndex == 0 {
+                        let inset = min(7, box.width * 0.12)
+                        button.frame = box.insetBy(dx: inset, dy: max(5, box.height * 0.17))
+                    }
+                    if tool(for: cap.target) == .menus { menuTrigger.frame = box }
+                    hitZones.append((box, cap.target))
+                }
+            }
+            // Held status takes the Drag cap's place. The same hit zone now releases the drag.
+            if let drag = buttons[.drag] {
+                dragBadge.frame = drag.frame
+                dragBadge.layer.cornerRadius = min(12, drag.bounds.width * 0.23)
+                let side = min(24, drag.bounds.width * 0.48, drag.bounds.height * 0.45)
+                dragIcon.frame = CGRect(x: (drag.bounds.width - side) / 2, y: (drag.bounds.height - side) / 2,
+                                        width: side, height: side)
+                dragLabel.frame = .zero
+                bringSubviewToFront(dragBadge)
+            }
+            return
+        }
         let largeType = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         hint.numberOfLines = largeType ? 0 : 1
         dragLabel.numberOfLines = largeType ? 0 : 1
@@ -410,7 +542,14 @@ final class SharedKeyboardSurface: UIView {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard active, !isHidden, alpha > 0, self.point(inside: point, with: event) else { return nil }
+        guard !isHidden, alpha > 0, self.point(inside: point, with: event) else { return nil }
+        if let (_, target) = hitZones.first(where: { $0.0.contains(point) }),
+           let tool = tool(for: target) {
+            guard availableTools.contains(tool) else { return nil }
+            if tool == .menus { return menuTrigger }
+            if let button = buttons[target] { return button.isEnabled && (tool != .split || ids.isEmpty) ? button : nil }
+        }
+        guard active else { return nil }
         return self
     }
 
@@ -646,12 +785,34 @@ final class SharedKeyboardSurface: UIView {
 
     private func keyReleased(_ key: String) {
         if key == Self.page { numbers.toggle(); buildKeys(); return }
+        if cover != nil {
+            // Local controls only run through their native buttons. They never type their names.
+            if CoverKeyboard.Tool(rawValue: key) != nil { return }
+            if key == CoverKeyboard.function { functionLayer.toggle(); buildKeys(); return }
+            if key == CoverKeyboard.caps { capsLock.toggle(); refreshCaps(); return }
+            if let usage = CoverKeyboard.usages[key] {
+                send(.key(hidUsage: usage, down: true, modifiers: held.rawValue))
+                send(.key(hidUsage: usage, down: false, modifiers: held.rawValue))
+                return
+            }
+            if capsLock, key.count == 1, key.first?.isLetter == true {
+                if held.isEmpty { send(.text(key.uppercased())) }
+                else {
+                    for event in SharedKeyTyping.events(key, held: held.union(.capsLock), usage: HIDKey.usage(for:)) { send(event) }
+                }
+                return
+            }
+        }
         for event in SharedKeyTyping.events(key, held: held, usage: HIDKey.usage(for:)) { send(event) }
     }
 
     private func modifier(_ usage: UInt16, down: Bool) {
         guard let flag = KeyModifiers.flag(forKey: usage) else { return }
-        if down { held.insert(flag) } else { held.remove(flag) }
+        if down { modifierUsages.insert(usage); held.insert(flag) }
+        else {
+            modifierUsages.remove(usage)
+            if !modifierUsages.contains(where: { KeyModifiers.flag(forKey: $0) == flag }) { held.remove(flag) }
+        }
         send(.key(hidUsage: usage, down: down, modifiers: held.rawValue))
     }
 

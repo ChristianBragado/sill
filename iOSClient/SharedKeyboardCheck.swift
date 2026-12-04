@@ -175,6 +175,40 @@ final class SharedKeyboardCheck {
                            .key(hidUsage: 0x2c, down: false, modifiers: 0), .text("o"), .text("k")]
             }
 
+            if (try? button("Function keys")) != nil {
+                let letters = try ["q", "a", "z"].map(point)
+                let arrows = try ["Left arrow", "Up arrow", "Down arrow", "Right arrow"].map(point)
+                let geometry = letters[0].y < letters[1].y && letters[1].y < letters[2].y
+                    && arrows[0].x < arrows[1].x && arrows[1].x == arrows[2].x
+                    && arrows[1].y < arrows[2].y && arrows[2].x < arrows[3].x
+                try tap("Tab")
+                try tap("Left arrow")
+                try tap("Up arrow")
+                try tap("Down arrow")
+                try tap("Right arrow")
+                try tap("Escape")
+                try tap("Function keys")
+                try tap("F12")
+                try tap("Function keys")
+                await check("Full cover Tab, inverted-T arrows, Escape and F12 use their physical keys") { events in
+                    let usages: [UInt16] = [0x2B, 0x50, 0x52, 0x51, 0x4F, 0x29, 0x45]
+                    return geometry && events == usages.flatMap { KeyChord.press($0, with: []) }
+                }
+                try tap("Caps Lock")
+                try tap("a")
+                try tap("Caps Lock")
+                let rightShift = try down("Right Shift")
+                try tap("1")
+                up(rightShift)
+                await check("Caps Lock and right Shift produce capitals and shifted numbers") { events in
+                    let flag = KeyModifiers.shift.rawValue
+                    return events == [.text("A"), .key(hidUsage: 0xE5, down: true, modifiers: flag),
+                                      .key(hidUsage: 0x1E, down: true, modifiers: flag),
+                                      .key(hidUsage: 0x1E, down: false, modifiers: flag),
+                                      .key(hidUsage: 0xE5, down: false, modifiers: 0)]
+                }
+            }
+
             for n in 0..<20 {
                 let contact = try down(n.isMultiple(of: 2) ? "q" : "p")
                 try move(contact, to: n.isMultiple(of: 2) ? "p" : "q")

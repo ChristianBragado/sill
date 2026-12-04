@@ -2,18 +2,22 @@ import SwiftUI
 import UIKit
 
 // The selected surface stays mounted beneath Apps and Mac Menus.
-enum SharedInputMode: Hashable { case keyboard, trackpad }
+enum SharedInputMode: Hashable { case keyboard, pictureKeyboard, trackpad }
 
 /// When iOS reports a hinge, each half has one job. On a continuous display the
 /// keyboard keeps a comfortable reach and the remaining space belongs to the Mac.
 struct SharedInputDeck<Picture: View>: View {
     let size: CGSize
     let fold: FoldInfo
+    let closedCover: Bool
     let client: StreamClient
     let mode: SharedInputMode
     let choose: (SharedInputMode) -> Void
     let drawerOpen: Bool
     let menusOpen: Bool
+    let settingsOpen: Bool
+    let openSettings: () -> Void
+    let writeFromDesktop: () -> Void
     let openApps: () -> Void
     let menusOpened: () -> Void
     let menusClosed: () -> Void
@@ -43,13 +47,22 @@ struct SharedInputDeck<Picture: View>: View {
             if wasOpen && !open && canNavigate { appsFocused = true }
         }
         .onChange(of: client.activeCompositionDraft) { _, current in
-            if draftToken != current { closeDraft() }
+            if draftToken != current {
+                closeDraft()
+                draftToken = current
+            }
         }
         .onDisappear { closeDraft() }
     }
 
     @ViewBuilder private var sharedLayout: some View {
-        if let band = fold.verticalBand {
+        if closedCover && mode == .keyboard {
+            SharedKeyboardView(client: client, acceptsInput: acceptsInput, cover: coverActions)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 3)
+                .background(Color(uiColor: CoverKeyboard.navy).ignoresSafeArea())
+                .accessibilityHidden(drawerOpen || settingsOpen)
+        } else if let band = fold.verticalBand {
             HStack(spacing: 0) {
                 picture().frame(width: max(0, band.minX))
                 Color.black.frame(width: band.width)
@@ -94,7 +107,30 @@ struct SharedInputDeck<Picture: View>: View {
         return max(0, region.maxY - keyboard.minY) * geometry.size.height / region.height
     }
 
-    private var acceptsInput: Bool { !drawerOpen && !menusOpen && !client.lockView }
+    private var coverActions: CoverKeyboard.Actions {
+        CoverKeyboard.Actions(isAvailable: { tool in
+            switch tool {
+            case .close, .split, .settings: return true
+            case .menus: return canNavigate && client.menus.hasMenus
+            case .write: return canNavigate && (client.canCompose || client.active == .desktop)
+            case .apps, .system: return canNavigate
+            }
+        }, perform: { tool in
+            switch tool {
+            case .close: close()
+            case .split: choose(.pictureKeyboard)
+            case .apps: openApps()
+            case .settings: openSettings()
+            case .write: if client.canCompose { openDraft() } else { writeFromDesktop() }
+            case .system: systemKeyboard()
+            case .menus: break // The native pull-down receives this button's touches.
+            }
+        }, menuChanged: { open in
+            if open { menusOpened() } else { menusClosed() }
+        }, restoreAppsFocus: !drawerOpen)
+    }
+
+    private var acceptsInput: Bool { !drawerOpen && !menusOpen && !settingsOpen && !client.lockView }
     private var canNavigate: Bool { client.connected && client.lockWhy == nil && !client.lockView }
 
     private var deck: some View {
@@ -106,7 +142,7 @@ struct SharedInputDeck<Picture: View>: View {
                 draftRow
                     .allowsHitTesting(acceptsInput)
                     .accessibilityHidden(!acceptsInput)
-            } else if mode == .keyboard {
+            } else if mode != .trackpad {
                 SharedKeyboardView(client: client, acceptsInput: acceptsInput)
             } else {
                 Trackpad(send: client.sendInput,
@@ -138,7 +174,12 @@ struct SharedInputDeck<Picture: View>: View {
                 }
             }
             Spacer(minLength: 0)
-            if mode == .keyboard {
+            if mode != .trackpad {
+                if closedCover && mode == .pictureKeyboard && draftToken == nil {
+                    control("Expand", symbol: "arrow.up.left.and.arrow.down.right", accessibilityLabel: "Full-screen keyboard") {
+                        choose(.keyboard)
+                    }
+                }
                 if draftToken == nil && client.canCompose {
                     control("Write", symbol: "text.cursor", accessibilityLabel: "Write", action: openDraft)
                         .accessibilityHint("Draft text here before sending it to the Mac.")

@@ -360,7 +360,12 @@ struct StreamScreen: View {
     }
     #endif
 
-    var body: some View {
+    private var ignoredSafeAreaEdges: Edge.Set {
+        if chromeHidden { return .all }
+        return inputDeck == .keyboard ? [] : .bottom
+    }
+
+    private var streamGeometry: some View {
         // Which layout, and at which size — see `DuoLayout` for the thresholds and the Duo posture
         // behind each one.
         GeometryReader { geo in
@@ -416,21 +421,7 @@ struct StreamScreen: View {
                     zoom.showAttachedSheet(parent.flatMap { client.active == .window($0) ? $0 : nil })
                 }
                 .onChange(of: client.coverWindowReady) { _, ready in
-                    guard let ready, isUprightCover(duo, posture: posture) else { return }
-                    // Let a simultaneous source change reset the old crop first.
-                    DispatchQueue.main.async {
-                        guard client.coverWindowReady == ready, client.focusedCatalogWindowID == ready.windowID else { return }
-                        client.cancelCoverWindowPick()
-                        switch ready.action {
-                        case .read:
-                            guard client.activeSheetParent == nil, !zoom.zoom.isZoomed else { return }
-                            zoom.startReading(.init(intent: nil, pointer: nil, kind: .windowBeginning),
-                                              video: client.videoSize, logicalSize: client.readingSize)
-                        case .write:
-                            guard inputDeck == nil, !drawerOpen, !settingsOpen, !menusOpen, tour == nil, !overlayShown else { return }
-                            openCoverDraft()
-                        }
-                    }
+                    coverWindowReady(ready, layout: duo, posture: posture)
                 }
                 // The clipboard's chip on screen or not: its 20 s run only while it is, and VoiceOver
                 // is told when it first shows (ClipboardPolicy.chipCounts).
@@ -530,6 +521,10 @@ struct StreamScreen: View {
             }
             #endif
         }
+    }
+
+    var body: some View {
+        streamGeometry
         .background(Color.black)
         .overlayPreferenceValue(WindowMenuAnchorKey.self) { anchor in
             if let anchor, let id = windowMenu, let window = client.windows.first(where: { $0.id == id }) {
@@ -558,7 +553,7 @@ struct StreamScreen: View {
         .onChange(of: scaleOpen) { _, open in if open { setSettings(false) } }
         .onChange(of: windowMenu) { _, menu in if menu != nil { setSettings(false) } }
         // Full screen takes the whole screen; otherwise the bottom alone, under the home indicator, as before.
-        .ignoresSafeArea(edges: chromeHidden ? .all : .bottom)
+        .ignoresSafeArea(edges: ignoredSafeAreaEdges)
         .onAppear {
             // Where the software keyboard is, from now on: the laptop pose's key row follows it (#215).
             _ = KeyboardFrameMonitor.shared
@@ -1451,14 +1446,20 @@ struct StreamScreen: View {
     private func layouts(_ duo: DuoLayout, size: CGSize, posture: DuoPosture, largerKeyboard: CGFloat?, hidden: Bool,
                          room: CGRect, preview: Bool = false) -> some View {
         if let mode = inputDeck, !hidden, !preview {
-            SharedInputDeck(size: size, fold: posture.info(in: size), client: client,
+            SharedInputDeck(size: size, fold: posture.info(in: size), closedCover: posture.hinge == .closed, client: client,
                             mode: mode, choose: { inputDeck = $0 }, drawerOpen: drawerOpen, menusOpen: menusOpen,
+                            settingsOpen: settingsOpen, openSettings: { setSettings(true) }, writeFromDesktop: openCoverWrite,
                             openApps: openDeckApps, menusOpened: menusOpened, menusClosed: menusClosed,
                             systemKeyboard: {
                                 overlay.showSystemKeyboardOnJoin = true
                                 inputDeck = nil
                             }, close: { inputDeck = nil }) {
                 deckPicture(size: size, uprightCover: isUprightCover(duo, posture: posture))
+            }
+            .overlay(alignment: .topLeading) {
+                if posture.hinge == .closed, mode == .keyboard, client.activeCompositionDraft == nil {
+                    navigationPanels(bar: .compact, forDeck: true)
+                }
             }
         } else {
             ordinaryLayout(duo, size: size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden,
@@ -1508,6 +1509,24 @@ struct StreamScreen: View {
         latched = []
         client.noteAction()
         inputDeck = .keyboard
+    }
+
+    private func coverWindowReady(_ ready: StreamClient.CoverWindowReady?, layout: DuoLayout, posture: DuoPosture) {
+        guard let ready, isUprightCover(layout, posture: posture) || (posture.hinge == .closed && inputDeck == .keyboard) else { return }
+        // Let a simultaneous source change reset the old crop first.
+        DispatchQueue.main.async {
+            guard client.coverWindowReady == ready, client.focusedCatalogWindowID == ready.windowID else { return }
+            client.cancelCoverWindowPick()
+            switch ready.action {
+            case .read:
+                guard client.activeSheetParent == nil, !zoom.zoom.isZoomed else { return }
+                zoom.startReading(.init(intent: nil, pointer: nil, kind: .windowBeginning),
+                                  video: client.videoSize, logicalSize: client.readingSize)
+            case .write:
+                guard (inputDeck == nil || inputDeck == .keyboard), !drawerOpen, !settingsOpen, !menusOpen, tour == nil, !overlayShown else { return }
+                openCoverDraft()
+            }
+        }
     }
 
     private var canOpenCoverWrite: Bool {
@@ -2031,6 +2050,13 @@ struct StreamScreen: View {
                                          trailing: max(foldInset, screen.width - room.maxX))
                             : EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8 + foldInset))
 
+            navigationPanels(bar: bar, forDeck: forDeck)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private func navigationPanels(bar: BarMetrics, forDeck: Bool) -> some View {
+        ZStack(alignment: .topLeading) {
             // The dim comes after the overlay on purpose: with the drawer open a tap on the dim
             // closes the drawer instead of clicking the Mac.
             if drawerOpen {
@@ -2043,7 +2069,8 @@ struct StreamScreen: View {
                 // The overlay fits in the measured pane, including the narrower page in book posture.
                 GeometryReader { pane in
                     let margin: CGFloat = forDeck ? 14 : 22
-                    AppDrawer(client: client, drawerOpen: $drawerOpen, movesAccessibilityFocus: forDeck)
+                    AppDrawer(client: client, drawerOpen: $drawerOpen, movesAccessibilityFocus: forDeck,
+                              writeToWindow: choosingWriteWindow ? { client.openCoverWindow($0, for: .write) } : nil)
                         .frame(width: min(380, max(0, pane.size.width - 2 * margin)))
                         .frame(maxHeight: .infinity)
                         .padding(.horizontal, margin)
@@ -2073,8 +2100,8 @@ struct StreamScreen: View {
                     .transition(settingsTransition())
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+
 }
 
 // MARK: - The link's line
