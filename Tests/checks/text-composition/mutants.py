@@ -1,12 +1,13 @@
-"""Mutants of TextComposition.swift (iOSClient): each changes it in one place, is compiled with the check
-(main.swift) and StreamProtocol's Input.swift, and must make the check fail. usage: mutants.py"""
+"""Each mutant changes TextComposition.swift in one place and must fail the check.
+Compile it with main.swift and the production StreamProtocol codec. Usage: mutants.py"""
 import os, subprocess, sys
 SP = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(SP, "..", "..", ".."))   # the repository
 OUT = os.path.join(ROOT, ".build", "checks", "text-composition")
 os.makedirs(OUT, exist_ok=True)
 SRC = os.path.join(ROOT, "iOSClient/TextComposition.swift")
-INPUT = os.path.join(ROOT, "Sources/StreamProtocol/Input.swift")
+PROTOCOL = [os.path.join(ROOT, "Sources", "StreamProtocol", name + ".swift")
+            for name in ("Input", "Switcher", "StreamMessage")]
 orig = open(SRC).read()
 MUTANTS = [
     # The composition stays on the device until it is committed
@@ -203,7 +204,8 @@ for name, old, new in MUTANTS:
     open(src, "w").write(orig.replace(old, new, 1))
     exe = os.path.join(OUT, "mutant")
     if os.path.exists(exe): os.remove(exe)
-    c = subprocess.run(["swiftc", "-O", src, INPUT, os.path.join(SP, "main.swift"), "-o", exe], capture_output=True, text=True)
+    c = subprocess.run(["swiftc", "-O", src, *PROTOCOL, os.path.join(SP, "main.swift"), "-o", exe],
+                       capture_output=True, text=True)
     if c.returncode != 0:
         print(f"{name}: did not compile: {c.stderr.strip().splitlines()[0] if c.stderr.strip() else ''}"); continue
     try:

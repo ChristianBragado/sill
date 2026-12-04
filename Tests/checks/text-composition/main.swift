@@ -12,8 +12,7 @@
 // whose ⌃Space it is; and KeyTyping: who types a hardware keyboard's characters, the Mac (as keys) or
 // iPadOS's text system, by the keyboard selected, marked text and the key row's latch. Scenario by
 // scenario, then 25,000 seeded random edit sequences against a model of the Mac's text field.
-//   swiftc -O iOSClient/TextComposition.swift Sources/StreamProtocol/Input.swift \
-//       Tests/checks/text-composition/main.swift -o check && ./check
+//   Tests/checks/text-composition/run.sh
 import Foundation
 
 typealias C = TextComposition
@@ -96,6 +95,24 @@ func utf16Range(_ s: String, characters: Range<Int>) -> NSRange {
 }
 
 // MARK: - Scenarios
+
+// Compose sends the whole draft as .text. Compare bytes because String equality treats the two forms as equal.
+let accentForms = [
+    ("precomposed", "Montr\u{00E9}al caf\u{00E9}"),
+    ("combining", "Montre\u{0301}al cafe\u{0301}"),
+]
+for (form, draft) in accentForms {
+    let payload = Wire.encode(InputEvent.text(draft))
+    let frame = StreamMessage(kind: .input, timestamp: 0, isKeyframe: false, payload: payload).serialized()
+    let label = "the input frame preserves \(form) accents byte-for-byte"
+    guard let header = StreamMessage.parseHeader(frame), header.kind == .input,
+          header.payloadLength == payload.count,
+          case .text(let decoded)? = Wire.decode(InputEvent.self, from: frame.suffix(header.payloadLength)) else {
+        check(label, false)
+        continue
+    }
+    check(label, decoded.utf8.elementsEqual(draft.utf8))
+}
 
 do {   // Zhuyin: symbols composed, then a candidate committed through insertText
     var c = C()
