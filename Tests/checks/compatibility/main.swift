@@ -157,6 +157,17 @@ check(!bare.contains("hostVersion") && !bare.contains("protocol"), "nil keys are
 let oldList = #"{"macName":"Mac mini","windows":[],"active":{"desktop":{}},"launchID":"L"}"#
 let decodedOld = Wire.decode(WindowList.self, from: Data(oldList.utf8))
 check(decodedOld != nil && decodedOld?.hostVersion == nil && decodedOld?.protocol == nil, "an older host's list decodes, both nil")
+var sheetList = WindowList(macName: "Mac", windows: [], active: .window(11))
+check(decodedOld?.activeSheetParent == nil && !json(sheetList).contains("containedSheetParent"), "older hosts and lists without a sheet leave cover zoom alone")
+sheetList.containedSheetParent = 11
+let sheetBytes = Wire.encode(sheetList)
+check(Wire.decode(WindowList.self, from: sheetBytes)?.activeSheetParent == 11, "the current window's sheet parent round-trips")
+check(Wire.decode(LegacyDragWindowList.self, from: sheetBytes)?.active == .window(11), "older clients still decode a list that reports a sheet")
+sheetList.active = .window(12)
+check(sheetList.activeSheetParent == nil, "a report for a different window cannot frame the current picture")
+sheetList.active = .window(11)
+sheetList.locked = true
+check(sheetList.activeSheetParent == nil, "a locked host cannot frame a sheet")
 check(StreamMessageKind.hello.rawValue == 23 && StreamMessageKind(rawValue: 23) == .hello, "kind 23 is hello")
 let helloMessage = StreamMessage(kind: .hello, timestamp: 1, isKeyframe: false, payload: Wire.encode(hello)).serialized()
 check(StreamMessage.parseHeader(helloMessage)?.kind == .hello, "the hello's header parses")

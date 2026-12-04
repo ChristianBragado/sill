@@ -654,6 +654,39 @@ do {
     check("two fingers on top of each other: no scale read from them", u.zoom == Z())
 }
 
+// MARK: - Attached sheets on the cover
+
+do {
+    let pane = CGSize(width: 394, height: 370)
+    let reading = zoomed(2.42, at: .zero, in: pane)
+    let cancel = CGPoint(x: 350, y: 320)
+    var framing = Z.SheetFraming()
+    framing.present(11)
+    check("a confirmed sheet does not change the unfolded picture", framing.visible(reading) == reading)
+    framing.onCover = true
+    let whole = framing.visible(reading)
+    check("the cover temporarily shows the clipped Cancel position and keeps its touch mapping",
+          !CGRect(origin: .zero, size: pane).contains(reading.zoomedPoint(cancel, in: pane))
+          && whole.scale == 1 && whole.pane == pane && whole.zoomedPoint(cancel, in: pane) == cancel
+          && whole.unzoomedPoint(cancel, in: pane) == cancel)
+    framing.present(nil)
+    check("dismissal restores the exact reading scale, offset, and pane", framing.visible(reading) == reading)
+    framing.present(11)
+    let manual = zoomed(1.5, at: cancel, in: pane)
+    framing.adjustManually()
+    framing.present(11)
+    framing.onCover = false
+    framing.onCover = true
+    check("the manual setting survives another report and a fold while the sheet is open", framing.visible(manual) == manual)
+    framing.present(nil)
+    check("dismissing a sheet leaves the user's manual setting", framing.visible(manual) == manual)
+    framing.present(11)
+    check("a later sheet in the same window frames again", framing.visible(manual).scale == 1)
+    framing.adjustManually()
+    framing.present(12)
+    check("a sheet in a different window has its own framing", framing.visible(manual).scale == 1)
+}
+
 // MARK: - 20,000 random strokes
 
 do {

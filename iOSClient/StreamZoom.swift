@@ -41,6 +41,31 @@ struct StreamZoom: Equatable, Sendable {
         offset = .zero
     }
 
+    /// Show a contained sheet at 1× while keeping the window's reading or picture zoom underneath.
+    struct SheetFraming: Equatable {
+        private var parent: UInt32?
+        private var manuallyAdjusted = false
+        var onCover = false
+
+        var showsWhole: Bool { onCover && parent != nil && !manuallyAdjusted }
+
+        mutating func present(_ window: UInt32?) {
+            guard window != parent else { return }
+            parent = window
+            manuallyAdjusted = false
+        }
+
+        mutating func adjustManually() {
+            if parent != nil { manuallyAdjusted = true }
+        }
+
+        func visible(_ picture: StreamZoom) -> StreamZoom {
+            var result = picture
+            if showsWhole { result.reset() }
+            return result
+        }
+    }
+
     /// Where the video appears at 1×, including the same letterboxing as the display and input views.
     static func videoRect(in bounds: CGRect, videoSize: CGSize) -> CGRect {
         guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else { return .zero }

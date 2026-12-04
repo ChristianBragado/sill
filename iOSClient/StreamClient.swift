@@ -269,6 +269,7 @@ final class StreamClient: ObservableObject {
     private var coverReadingPick: CoverReadingPick?  // main thread
     private var coverReadingKeyframe: (choice: Int, connection: NWConnection)?  // network queue
     @Published private(set) var coverReadingReady: UInt32?
+    @Published private(set) var activeSheetParent: UInt32?
     /// The mounted keyboard uses this to let go of input before a local source change and when
     /// the Mac changes sources or the session ends. Main thread.
     var onSharedKeyboardInputInvalidated: (() -> Void)?
@@ -345,6 +346,7 @@ final class StreamClient: ObservableObject {
         didSet {
             if connectedAt != oldValue {
                 hostFreshDrag = false
+                if activeSheetParent != nil { activeSheetParent = nil }
                 leavingEditingTarget = false
                 blockedCompositionSource = nil
                 invalidateEditingTarget()
@@ -4764,6 +4766,7 @@ final class StreamClient: ObservableObject {
                 let previous = self.active
                 self.windows = list.windows
                 self.active = list.active
+                if self.activeSheetParent != list.activeSheetParent { self.activeSheetParent = list.activeSheetParent }
                 self.coverWindowListed(list.active, previous: previous, from: from)
                 // Forget thumbnails for windows that are gone.
                 let live = Set(list.windows.map(\.id))

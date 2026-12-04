@@ -103,6 +103,14 @@ public struct WindowList: Codable {
     public var keyRepeat: Int?
     /// True when the host can start an explicit drag separately from a multi-click sequence.
     public var freshDrag: Bool?
+    /// The active in-place window has an attached sheet inside its capture. The value is the
+    /// parent's window ID. Omitted when no sheet is confirmed and by older hosts.
+    public var containedSheetParent: UInt32?
+
+    public var activeSheetParent: UInt32? {
+        guard locked != true, let parent = containedSheetParent, active == .window(parent) else { return nil }
+        return parent
+    }
     /// How many stops the Desktop has (DesktopDisplays: the Mac's displays, never Sill's own nor macOS's
     /// stand-in, one per mirror set), 2 or more, and which of them it shows, or comes back to while a
     /// window streams, counting from 1 in the cycle's order: 1 is the main display, then each display to

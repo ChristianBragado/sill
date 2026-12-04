@@ -644,7 +644,9 @@ struct StreamView: UIViewRepresentable {
 /// fingers pinch or move the picture (InputOverlay's `readZoom` and `writeZoom`). The picture and
 /// Read control watch it.
 final class StreamZoomModel: ObservableObject {
-    @Published private(set) var zoom = StreamZoom()
+    @Published private var pictureZoom = StreamZoom()
+    @Published private var sheetFraming = StreamZoom.SheetFraming()
+    var zoom: StreamZoom { sheetFraming.visible(pictureZoom) }
     private var reading: StreamZoom.Reading?
     private var startedWithRead = false
     private var readingVideo: CGSize = .zero
@@ -655,22 +657,44 @@ final class StreamZoomModel: ObservableObject {
     /// A manual pinch takes over a Read crop as soon as it changes the picture.
     func set(_ new: StreamZoom) {
         guard new != zoom else { return }
+        adjustSheetManually()
         reading = nil
         picturePreset = nil
-        zoom = new
+        publish(new)
     }
 
     func reset() {
+        adjustSheetManually()
+        resetPicture()
+    }
+
+    func resetPicture() {
         reading = nil
         picturePreset = nil
         startedWithRead = false
-        var next = zoom
+        var next = pictureZoom
         next.reset()
         publish(next)
     }
 
+    func showAttachedSheet(_ parent: UInt32?) {
+        var next = sheetFraming
+        next.present(parent)
+        if next != sheetFraming { sheetFraming = next }
+    }
+
+    func setCoverSheetFraming(_ active: Bool) {
+        if sheetFraming.onCover != active { sheetFraming.onCover = active }
+    }
+
+    private func adjustSheetManually() {
+        var next = sheetFraming
+        next.adjustManually()
+        if next != sheetFraming { sheetFraming = next }
+    }
+
     func resetReading() {
-        if startedWithRead { reset() }
+        if startedWithRead { resetPicture() }
     }
 
     func toggleReading(video: CGSize, logicalSize: CGSize?, intent: CGPoint?, pointer: CGPoint?,
@@ -685,6 +709,7 @@ final class StreamZoomModel: ObservableObject {
     func startReading(_ focus: StreamZoom.Reading, video: CGSize, logicalSize: CGSize?) {
         let next = focus.zoom(in: zoom.pane, video: video, logicalSize: logicalSize)
         guard next.isZoomed else { return }
+        adjustSheetManually()
         picturePreset = nil
         reading = focus
         startedWithRead = true
@@ -708,12 +733,13 @@ final class StreamZoomModel: ObservableObject {
             reset()
             return
         }
-        let previous = documentWindow ? nil : picturePreset?.choosing(scale)
+        let previous = documentWindow || sheetFraming.showsWhole ? nil : picturePreset?.choosing(scale)
         let preset = previous ?? StreamZoom.PicturePreset(scale: scale, current: zoom, video: video,
                                                           documentWindow: documentWindow)
         guard let preset else { return }
         let next = preset.zoom(in: zoom.pane, video: video)
         guard next.isZoomed else { return }
+        adjustSheetManually()
         reading = nil
         startedWithRead = false
         picturePreset = preset
@@ -736,14 +762,14 @@ final class StreamZoomModel: ObservableObject {
         } else if let picturePreset {
             publish(picturePreset.zoom(in: size, video: presetVideo))
         } else {
-            var next = zoom
+            var next = pictureZoom
             next.resized(to: size)
             publish(next)
         }
     }
 
     private func publish(_ next: StreamZoom) {
-        if next != zoom { zoom = next }
+        if next != pictureZoom { pictureZoom = next }
     }
 }
 

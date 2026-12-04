@@ -403,11 +403,15 @@ struct StreamScreen: View {
                 .onChange(of: (DuoLayout.of(geo.size).isPortrait || inputDeck != nil) && !hidden, initial: true) { _, portrait in
                     client.setPointerLayout(portrait: portrait)
                 }
-                .onChange(of: isUprightCover(duo, posture: posture)) { _, available in
-                    if !available {
+                .onChange(of: isUprightCover(duo, posture: posture), initial: true) { previouslyAvailable, available in
+                    zoom.setCoverSheetFraming(available)
+                    if previouslyAvailable && !available {
                         client.cancelCoverWindowReading()
                         zoom.resetReading()
                     }
+                }
+                .onChange(of: client.activeSheetParent, initial: true) { _, parent in
+                    zoom.showAttachedSheet(parent.flatMap { client.active == .window($0) ? $0 : nil })
                 }
                 .onChange(of: client.coverReadingReady) { _, windowID in
                     guard let windowID, isUprightCover(duo, posture: posture) else { return }
@@ -415,7 +419,7 @@ struct StreamScreen: View {
                     DispatchQueue.main.async {
                         guard client.coverReadingReady == windowID, client.focusedCatalogWindowID == windowID else { return }
                         client.cancelCoverWindowReading()
-                        guard !zoom.zoom.isZoomed else { return }
+                        guard client.activeSheetParent == nil, !zoom.zoom.isZoomed else { return }
                         zoom.startReading(.init(intent: nil, pointer: nil, kind: .windowBeginning),
                                           video: client.videoSize, logicalSize: client.readingSize)
                     }
@@ -567,7 +571,7 @@ struct StreamScreen: View {
         .onChange(of: client.active) { _, source in
             // Another source, whoever picked it: the whole picture again (a new frame size of the same
             // source keeps the zoom where it is on the pane).
-            zoom.reset()
+            zoom.resetPicture()
             client.clearReadingIntent()
             if source != .none { withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false } }
             // The host sizes a window as it selects it, from the last viewport it has; this repeat

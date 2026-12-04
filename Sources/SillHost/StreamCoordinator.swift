@@ -200,6 +200,10 @@ package final class StreamCoordinator {
     }
     package private(set) var active: StreamSource = .none {
         didSet {
+            if active != oldValue {
+                inPlaceSheetParent = nil
+                containedSheetParent = nil
+            }
             if case .window(let id) = active { catalog.activeWindowID = id } else { catalog.activeWindowID = nil }
             if active == .none { status.update { $0.stream = nil } }
             server.setStreaming(active != .none)   // link keepalive ticks while a source is live
@@ -224,6 +228,8 @@ package final class StreamCoordinator {
     private var pickArrivedWhileSwitching: SelectSourceRequest?
     /// A window pick that keeps its current display, also through restarts and temporary lock views.
     private var windowKeptInPlace: StreamSource?
+    private var inPlaceSheetParent: AXUIElement?
+    private var containedSheetParent: CGWindowID?
     /// The display the Desktop's capture was built on (`desktopCapture`). When the catalog's Desktop
     /// display moves off it (the display a device stepped to plugged in again, a new ID after a sleep),
     /// the Desktop restarts there, so input never lands on a display the devices are not shown.
@@ -1562,6 +1568,8 @@ package final class StreamCoordinator {
         guard lockGate.established else { return }
         if now.locked {
             finderDragProbe.clear()
+            inPlaceSheetParent = nil
+            containedSheetParent = nil
             releaseDesktopFit()
         } else {
             recoverDesktopFitIfNeeded()
@@ -3354,11 +3362,25 @@ package final class StreamCoordinator {
             }
             return
         }
-        guard let w = catalog.window(id: id), capturePixelScale(of: w) != streamPixelScale else { return }
+        guard let w = catalog.window(id: id) else { return }
+        updateInPlaceSheet(for: w)
+        guard capturePixelScale(of: w) != streamPixelScale else { return }
         Task { @MainActor in
             guard !self.switching, self.active == .window(id) else { return }
             await self.select(.window(id))
         }
+    }
+
+    private func updateInPlaceSheet(for window: SCWindow) {
+        guard !synthetic, !lockReading.locked, catalog.clientCount > 0,
+              active == windowKeptInPlace, active == .window(window.windowID),
+              let frame = Self.liveBounds(of: window.windowID) else { return }
+        if inPlaceSheetParent == nil { inPlaceSheetParent = WindowSizer.sheetParent(for: window) }
+        guard let parent = inPlaceSheetParent, let contained = WindowSizer.containsAttachedSheet(parent, in: frame) else { return }
+        let next = contained ? window.windowID : nil
+        guard next != containedSheetParent else { return }
+        containedSheetParent = next
+        broadcastList()
     }
 
     /// Every catalog poll (2 s) while a device is connected.
@@ -4083,6 +4105,7 @@ package final class StreamCoordinator {
         // characters as keys.
         list.keyRepeat = KeyRepeat.generation
         list.freshDrag = true
+        if active == windowKeptInPlace { list.containedSheetParent = containedSheetParent }
         // The Desktop's stops (DesktopDisplays), with two or more: a device's button reads "Desktop 2" and
         // steps with kind 47, and VoiceOver names the stop. None from a synthetic host, whose Desktop is the
         // test pattern, but under SILL_TEST_DISPLAYS; none while locked or off console (LockPolicy.list).

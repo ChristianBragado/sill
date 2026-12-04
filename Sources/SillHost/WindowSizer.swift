@@ -235,6 +235,35 @@ final class WindowSizer {
         return Self.axWindow(matching: window, in: app)
     }
 
+    /// A sheet may affect the device's zoom only when its parent is the exact streamed window.
+    static func sheetParent(for window: SCWindow) -> AXUIElement? {
+        guard AXIsProcessTrusted(), let pid = window.owningApplication?.processID else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.10)
+        return axWindow(matching: window, in: app, allowFallback: false)
+    }
+
+    /// Nil is an incomplete AX read. Keep the last confirmed state until the hierarchy answers.
+    static func containsAttachedSheet(_ parent: AXUIElement, in capture: CGRect) -> Bool? {
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(parent, kAXChildrenAttribute as CFString, &value)
+        if status == .noValue || status == .attributeUnsupported { return false }
+        guard status == .success, let children = value as? [AXUIElement] else { return nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.20
+        var incomplete = false
+        for child in children.prefix(32) {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+            AXUIElementSetMessagingTimeout(child, 0.10)
+            var role: CFTypeRef?
+            let read = AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &role)
+            if read == .cannotComplete { incomplete = true }
+            guard read == .success, role as? String == kAXSheetRole else { continue }
+            guard let bounds = frame(of: child) else { incomplete = true; continue }
+            if !bounds.isEmpty, !bounds.isInfinite, capture.contains(bounds) { return true }
+        }
+        return incomplete || children.count > 32 ? nil : false
+    }
+
     /// Resolves `window` to its AX element and records its current frame, without moving it.
     /// Nil if Accessibility is off or the window cannot be matched (see `axWindow`).
     func placement(for window: SCWindow) -> Placement? {
@@ -334,21 +363,24 @@ final class WindowSizer {
     ///    pick the one whose origin and size are within a few points of the window's live bounds,
     ///    among the title matches if there were any, else among all of the app's windows.
     /// 3. Otherwise nil: resizing the wrong window is worse than not resizing.
-    private static func axWindow(matching window: SCWindow, in app: AXUIElement) -> AXUIElement? {
+    private static func axWindow(matching window: SCWindow, in app: AXUIElement, allowFallback: Bool = true) -> AXUIElement? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
               let candidates = value as? [AXUIElement], !candidates.isEmpty else { return nil }
         // The timeout on `app` does not carry over to its windows: a busy app would otherwise hold
         // the main thread for the ~1.5 s default per candidate.
         var unidentified: [AXUIElement] = []
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.20
         for candidate in candidates {
-            AXUIElementSetMessagingTimeout(candidate, 0.5)
+            if !allowFallback, ProcessInfo.processInfo.systemUptime >= deadline { return nil }
+            AXUIElementSetMessagingTimeout(candidate, allowFallback ? 0.5 : 0.10)
             if let id = DesktopFitWindows.windowID(of: candidate) {
                 if id == window.windowID { return candidate }
-            } else {
+            } else if allowFallback {
                 unidentified.append(candidate)
             }
         }
+        guard allowFallback else { return nil }
 
         let title = window.title ?? ""
         let titled = title.isEmpty ? [] : unidentified.filter { string(of: $0, kAXTitleAttribute) == title }
