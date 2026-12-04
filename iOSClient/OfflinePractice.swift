@@ -16,6 +16,8 @@ struct OfflinePractice: View {
     @State private var editPointer = CGPoint(x: 0.39, y: 0.53)
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private static let carryingInstruction = "The file preview shows what you picked up. Slide on the keys to move it over Trips."
+
     init(onProgress: @escaping (PracticeLesson, PracticeOutcome) -> Void = { _, _ in },
          onClose: (() -> Void)? = nil,
          onFinish: @escaping ([PracticeLesson: PracticeOutcome]) -> Void) {
@@ -34,6 +36,7 @@ struct OfflinePractice: View {
                 ScrollView {
                     content(twoColumns: twoColumns)
                 }
+                .clipped()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .id(lesson)
@@ -178,11 +181,19 @@ struct OfflinePractice: View {
                         }
                     }
             case .drag:
-                Text(dragInstruction)
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.barLabel)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel(spokenDragInstruction)
+                ZStack(alignment: .topLeading) {
+                    if fileMove.carrying {
+                        // Keep the keyboard in place when the drop instruction replaces the longer guidance.
+                        Text(Self.carryingInstruction)
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
+                    Text(dragInstruction)
+                        .accessibilityLabel(spokenDragInstruction)
+                }
+                .font(.subheadline)
+                .foregroundStyle(Palette.barLabel)
+                .fixedSize(horizontal: false, vertical: true)
                 FilePracticeScene(fileMove: fileMove)
                     .frame(height: paneHeight)
             }
@@ -216,7 +227,7 @@ struct OfflinePractice: View {
     private var dragInstruction: String {
         if fileMove.movedFile { return "Route Map is in Trips." }
         if fileMove.hoveringDestination { return "Tap Drop to move Route Map into Trips." }
-        if fileMove.carrying { return "The file preview shows what you picked up. Slide on the keys to move it over Trips." }
+        if fileMove.carrying { return Self.carryingInstruction }
         if fileMove.holding { return "No file was picked up. Tap Release or Cancel to try again." }
         switch fileMove.feedback {
         case .missed: return "Route Map is back in its spot. Tap Drag and try again."
