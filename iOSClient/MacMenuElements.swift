@@ -41,7 +41,8 @@ enum MacMenuElements {
             out.append(UIMenu(title: "", options: .displayInline, children: [noteAction(note)]))
         }
         if !barIdentifiers, let shortcut = state.shortcutScope {
-            out.append(UIMenu(title: "Shortcuts", options: .displayInline, children: [UIDeferredMenuElement.uncached { [weak client] completion in
+            // Keep the pull-down's rows fixed while shortcut commands load.
+            out.append(UIMenu(title: "Shortcuts", children: [UIDeferredMenuElement.uncached { [weak client] completion in
                 guard let client else { completion([noteAction(MacMenuState.notConnected)]); return }
                 client.fetchMenuShortcuts(for: shortcut) { [weak client] rows in
                     guard let client, !rows.isEmpty else { completion([noteAction("Shortcuts unavailable")]); return }

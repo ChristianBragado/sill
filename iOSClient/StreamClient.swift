@@ -5324,7 +5324,7 @@ extension StreamClient {
         }
     }
 
-    /// Find shortcuts in the current app's live menu rows when the pull-down opens.
+    /// Find shortcuts in the current app's live menu rows when the Shortcuts submenu opens.
     func fetchMenuShortcuts(for shortcut: MacMenuState.ShortcutScope, completion: @escaping ([MacMenuState.Row]) -> Void) {
         guard menus.shortcutScope == shortcut else { completion([]); return }
         let pending = DispatchGroup()
