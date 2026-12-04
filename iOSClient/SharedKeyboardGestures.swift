@@ -16,7 +16,7 @@ struct SharedKeyboardGestures {
     }
 
     enum Output: Equatable {
-        case key(String), modifier(UInt16, down: Bool), primary(down: Bool), dragDown, secondaryClick
+        case key(String), accent(String), modifier(UInt16, down: Bool), primary(down: Bool), dragDown, secondaryClick
         case pointer(CGPoint), scrollBegan, scroll(CGPoint), scrollEnded
         case escape
     }
@@ -35,6 +35,7 @@ struct SharedKeyboardGestures {
         var pairOrigin: CGPoint
         let modifiersAtLanding: Set<UInt16>
         var canTap = true
+        var accentChoices: [String]?
     }
 
     private enum Motion {
@@ -266,6 +267,57 @@ struct SharedKeyboardGestures {
     mutating func assistiveMove(_ delta: CGPoint) -> [Output] {
         if primary == .pressed { primary = .dragging }
         return [.pointer(delta)]
+    }
+
+    /// An accent hold can claim one stationary letter, before pointer or drag movement starts.
+    mutating func beginAccent(_ id: Int) -> [String]? {
+        guard !primary.isDown, motion == .undecided, touches.count == physicalModifiers.count + 1,
+              let touch = touches[id], touch.canTap, case .key(let key) = touch.target else { return nil }
+        let flags = modifiers.union(touch.modifiersAtLanding)
+        guard flags.isSubset(of: Self.shiftKeys) else { return nil }
+        let choices = Self.accents(for: key, uppercase: !flags.isEmpty)
+        guard !choices.isEmpty else { return nil }
+        touches[id]?.accentChoices = choices
+        touches[id]?.canTap = false
+        motion = .suppressed
+        return choices
+    }
+
+    mutating func finishAccent(_ id: Int, choosing choice: String?) -> [Output] {
+        let choices = touches[id]?.accentChoices
+        touches[id]?.accentChoices = nil
+        guard let choice, choices?.contains(choice) == true,
+              !primary.isDown, modifiers.isSubset(of: Self.shiftKeys) else { return [] }
+        return commitAccent(choice)
+    }
+
+    mutating func activateAccent(_ choice: String, for key: String, uppercase: Bool? = nil) -> [Output] {
+        guard !primary.isDown, motionIDs.isEmpty, modifiers.isSubset(of: Self.shiftKeys),
+              Self.accents(for: key, uppercase: uppercase ?? !modifiers.isEmpty).contains(choice) else { return [] }
+        return commitAccent(choice)
+    }
+
+    // A Unicode event clears this device's modifiers on the host. Spend a latch and restore a
+    // physically held Shift after sending, so the next letter or click still sees the hold.
+    private mutating func commitAccent(_ choice: String) -> [Output] {
+        let released = modifiers.sorted(by: >)
+        latchedModifiers.removeAll()
+        return released.map { .modifier($0, down: false) } + [.accent(choice)]
+            + physicalModifiers.sorted().map { .modifier($0, down: true) }
+    }
+
+    private static let shiftKeys: Set<UInt16> = [0xE1, 0xE5]
+    private static let accentLetters = [
+        "a": "áàâäãå", "c": "çćč", "d": "ďđð", "e": "éèêëēę", "g": "ğ",
+        "i": "íìîïī", "l": "łľ", "n": "ñńň", "o": "óòôöõø", "r": "ř",
+        "s": "śšşșß", "t": "ťţțþ", "u": "úùûüūů", "w": "ŵ", "y": "ýÿ", "z": "źżž"
+    ]
+
+    static func accents(for key: String, uppercase: Bool) -> [String] {
+        (accentLetters[key] ?? "").map { letter in
+            guard uppercase else { return String(letter) }
+            return letter == "ß" ? "ẞ" : letter.uppercased()
+        }
     }
 
     private mutating func toggleDrag() -> [Output] {

@@ -88,13 +88,13 @@ final class SharedKeyboardCheck {
             return status.accessibilityLabel
         }
         func dragStatusVisible() -> Bool { dragStatus() != nil }
-        func saveDragPhoto(_ state: String) {
+        func savePhoto(_ name: String) {
             guard UserDefaults.standard.bool(forKey: "SillKeyboardCheckPhotos"), let window = view.window,
                   let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
             let photo = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
-            try? photo.pngData()?.write(to: cache.appendingPathComponent("shared-drag-\(state).png"), options: .atomic)
+            try? photo.pngData()?.write(to: cache.appendingPathComponent("shared-\(name).png"), options: .atomic)
         }
         func keyFrames() -> [CGRect] { view.subviews.compactMap { ($0 as? UIButton)?.frame } }
         func down(_ name: String) throws -> Contact {
@@ -109,6 +109,32 @@ final class SharedKeyboardCheck {
         func move(_ contact: Contact, to name: String) throws {
             contact.point = try point(name)
             view.touchesMoved([contact], with: nil)
+        }
+        func accentBackdrop() -> UIControl? {
+            view.window?.subviews.first { $0.accessibilityIdentifier == "shared-accent-backdrop" } as? UIControl
+        }
+        func accentTray() -> UIStackView? {
+            accentBackdrop()?.subviews.first { $0.accessibilityIdentifier == "shared-keyboard-accents" } as? UIStackView
+        }
+        func accentButton(_ letter: String) throws -> UIButton {
+            guard let option = accentTray()?.arrangedSubviews.compactMap({ $0 as? UIButton })
+                .first(where: { $0.currentTitle == letter }) else { throw MissingCap(name: letter) }
+            return option
+        }
+        func hold(_ key: String) async throws -> Contact {
+            let contact = try down(key)
+            try await Task.sleep(for: .milliseconds(560))
+            return contact
+        }
+        func slideToAccent(_ letter: String, with contact: Contact) throws {
+            let option = try accentButton(letter)
+            contact.point = view.convert(option.center, from: option.superview)
+            view.touchesMoved([contact], with: nil)
+        }
+        func trayFitsWindow() -> Bool {
+            guard let window = view.window, let tray = accentTray() else { return false }
+            return window.bounds.inset(by: window.safeAreaInsets).contains(tray.frame)
+                && tray.arrangedSubviews.allSatisfy { $0.bounds.width >= 43.5 && $0.bounds.height >= 43.5 }
         }
         func drainInput() async {
             // Wait for all preceding input blocks to run, then for the pending 8 ms move flush.
@@ -221,7 +247,7 @@ final class SharedKeyboardCheck {
             client.setOwnPointer(CGPoint(x: 0.4, y: 0.42), from: .trackpad)
             let stillHeld = client.displayView.debugLiftedFileFrame == nil && dragButton.currentTitle == "Release"
             let ignoredOtherAttempt = !client.debugConfirmSharedFinderDrag(FinderDragReceipt(attempt: UUID()))
-            saveDragPhoto("held")
+            savePhoto("drag-held")
             let confirmedOnce = client.debugConfirmSharedFinderDrag(receipt) && !client.debugConfirmSharedFinderDrag(receipt)
             let firstFile = client.displayView.debugLiftedFileFrame
             let pickedUp = firstFile != nil && dragStatus()?.hasPrefix("File picked up.") == true
@@ -230,9 +256,9 @@ final class SharedKeyboardCheck {
             let movedFile = client.displayView.debugLiftedFileFrame
             let followed = firstFile.flatMap { first in movedFile.map { $0.minX > first.minX && $0.minY > first.minY } } == true
             try await Task.sleep(for: .milliseconds(180))
-            saveDragPhoto("lifted")
+            savePhoto("drag-lifted")
             client.setOwnPointer(CGPoint(x: 0.995, y: 0.995), from: .trackpad)
-            saveDragPhoto("edge")
+            savePhoto("drag-edge")
             try tap("Drag")
             let cleared = client.displayView.debugLiftedFileFrame == nil && !client.debugConfirmSharedFinderDrag(receipt)
             await check("Only a matching Finder receipt lifts a file beside the pointer and changes Release to Drop") { events in
@@ -335,11 +361,88 @@ final class SharedKeyboardCheck {
             results.append(Result(name: "Practice cancels a pending click on inactivity without reaching the live client",
                                   passed: valid && unexpectedLiveInput.isEmpty && canceledDrag(local, after: [.leftDown]),
                                   inputs: local))
+
+            let accented = try await hold("e")
+            try slideToAccent("é", with: accented)
+            let choicesFit = trayFitsWindow()
+            savePhoto("accent-selected")
+            up(accented)
+            await check("Hold and release on é sends one exact Unicode event") { events in
+                choicesFit && accentTray() == nil && events == [.text("é")]
+            }
+
+            let strokeBeforeHold = try down("e")
+            try move(strokeBeforeHold, to: "r")
+            try await Task.sleep(for: .milliseconds(560))
+            let noTrayAfterSlide = accentTray() == nil
+            up(strokeBeforeHold)
+            await check("Sliding before the hold points without typing") { events in
+                noTrayAfterSlide && actions(events) == [.move] && events.count == 1
+            }
+
+            let cancelled = try await hold("a")
+            let leftEdgeFits = trayFitsWindow()
+            try move(cancelled, to: "Space")
+            up(cancelled)
+            let rightEdge = try await hold("o")
+            let rightEdgeFits = trayFitsWindow()
+            savePhoto("accent-edge")
+            try move(rightEdge, to: "Space")
+            up(rightEdge)
+            await check("Edge choices stay on screen and releasing outside cancels") { events in
+                leftEdgeFits && rightEdgeFits && accentTray() == nil && events.isEmpty
+            }
+
+            up(try await hold("e"))
+            let stayedOpen = accentBackdrop()?.isUserInteractionEnabled == true
+            try accentButton("è").sendActions(for: .primaryActionTriggered)
+            await check("A stationary lift keeps choices available for a second tap") { events in
+                stayedOpen && accentTray() == nil && events == [.text("è")]
+            }
+
+            up(try await hold("e"))
+            let openBeforeDismiss = accentBackdrop()?.isUserInteractionEnabled == true
+            accentBackdrop()?.sendActions(for: .touchUpInside)
+            let dismissedByTap = accentTray() == nil
+            up(try await hold("e"))
+            let dismissedByEscape = accentBackdrop()?.accessibilityPerformEscape() == true
+            await check("Tapping away from the open choices cancels silently") { events in
+                openBeforeDismiss && dismissedByTap && dismissedByEscape && accentTray() == nil && events.isEmpty
+            }
+
+            let heldShift = try down("Shift")
+            let uppercase = try await hold("e")
+            try slideToAccent("É", with: uppercase)
+            up(uppercase)
+            up(heldShift)
+            await check("Physical Shift sends É and stays held until released") { events in
+                let down = InputEvent.key(hidUsage: 0xE1, down: true, modifiers: 1 << 17)
+                let released = InputEvent.key(hidUsage: 0xE1, down: false, modifiers: 0)
+                return events == [down, released, .text("É"), down, released]
+            }
+
+            let accentKey = try button("e")
+            let action = accentKey.accessibilityCustomActions?.first { $0.name == "Type é" }
+            let performed = action.map { $0.actionHandler?($0) == true } == true
+            await check("The e key exposes an assistive action that types é") { events in
+                performed && events == [.text("é")]
+            }
+
+            client.hostFreshDrag = true
+            try tap("Drag")
+            let heldFile = try await hold("e")
+            let dragStayedActive = dragStatusVisible() && accentTray() == nil && (accentKey.accessibilityCustomActions?.isEmpty ?? true)
+            try move(heldFile, to: "r")
+            up(heldFile)
+            try tap("Drag")
+            await check("A held Finder drag takes precedence over the accent hold") { events in
+                dragStayedActive && actions(events) == [.leftDragDown, .move, .leftUp] && events.count == 3
+            }
         } catch { errorMessage = String(describing: error) }
 
         collect(false)
         let runID = UserDefaults.standard.string(forKey: "SillKeyboardCheckRun").flatMap(UUID.init(uuidString:)) ?? UUID()
-        let receipt = Receipt(runID: runID, passed: results.count == 13 && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
+        let receipt = Receipt(runID: runID, passed: results.count == 21 && results.allSatisfy(\.passed) && errorMessage == nil, results: results, error: errorMessage)
         do {
             let url = URL.cachesDirectory.appending(path: "SillSharedKeyboardCheck.json")
             try JSONEncoder().encode(receipt).write(to: url, options: .atomic)

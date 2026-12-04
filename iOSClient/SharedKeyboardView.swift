@@ -71,6 +71,27 @@ final class SharedKeyboardSurface: UIView {
         let send: (InputEvent) -> Void
     }
 
+    private struct AccentTray {
+        var touch: Int?
+        let key: String
+        let uppercase: Bool
+        let source: CGRect
+        var leftSource = false
+        let backdrop: UIControl
+        let view: UIStackView
+        let options: [UIButton]
+    }
+
+    private final class AccentBackdrop: UIControl {
+        var onDismiss: (() -> Void)?
+
+        override func accessibilityPerformEscape() -> Bool {
+            guard let onDismiss else { return false }
+            onDismiss()
+            return true
+        }
+    }
+
     private var model = SharedKeyboardGestures()
     private weak var client: StreamClient?
     private var session: Date?
@@ -93,7 +114,11 @@ final class SharedKeyboardSurface: UIView {
     private var presentedPrimary: SharedKeyboardGestures.Primary?
     private var presentedConfirmation = false
     private var previousSize = CGSize.zero
+    private var accentHold: DispatchWorkItem?
+    private var accentTray: AccentTray?
+    private var accentActionShift: Bool?
     private static let page = "symbols"
+    private static let practiceHint = "Tap to type · Slide to point · Two fingers to scroll"
 
 
     override init(frame: CGRect) {
@@ -104,7 +129,7 @@ final class SharedKeyboardSurface: UIView {
         extraPad.layer.cornerRadius = 12
         extraPad.layer.cornerCurve = .continuous
         addSubview(extraPad)
-        hint.text = "Tap to type · Slide to point · Two fingers to scroll"
+        hint.text = "Tap to type · Hold for accents · Slide to point · Two fingers scroll"
         hint.font = .preferredFont(forTextStyle: .footnote)
         hint.adjustsFontForContentSizeCategory = true
         hint.adjustsFontSizeToFitWidth = true
@@ -157,6 +182,8 @@ final class SharedKeyboardSurface: UIView {
         practice = PracticeDestination(anchor: anchor, reseed: reseed, confirmed: confirmed, send: onInput)
         if reset {
             // A reset has already discarded the preceding lesson's input.
+            clearAccentSelection()
+            hint.text = Self.practiceHint
             model = SharedKeyboardGestures()
             ids.removeAll()
             held = []
@@ -178,6 +205,7 @@ final class SharedKeyboardSurface: UIView {
         self.active = active
         isUserInteractionEnabled = active
         accessibilityElementsHidden = !active
+        refreshAccentActions()
     }
 
     override func didMoveToWindow() {
@@ -186,6 +214,7 @@ final class SharedKeyboardSurface: UIView {
     }
 
     @objc func cancelInput() {
+        clearAccentSelection()
         // Practice treats a normal button release as a click, so cancel even before a drag starts.
         if practice != nil && model.primary.isDown && !model.primary.showsDrag {
             apply([.escape])
@@ -247,6 +276,7 @@ final class SharedKeyboardSurface: UIView {
             buttons[cap.target] = button
         }
         presentedPrimary = nil
+        accentActionShift = nil
         refreshCaps()
         setNeedsLayout()
     }
@@ -290,6 +320,7 @@ final class SharedKeyboardSurface: UIView {
             currentClient?.setSharedDragHeld(primary.showsDrag)
         }
         if presentedPrimary != primary || presentedConfirmation != confirmed { presentDrag(primary, confirmed: confirmed) }
+        refreshAccentActions()
     }
 
     private var dragConfirmed: Bool { practice?.confirmed ?? (currentClient?.sharedFinderDragConfirmed == true) }
@@ -395,6 +426,9 @@ final class SharedKeyboardSurface: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard active else { return }
+        let wasChoosingAccent = accentTray != nil
+        clearAccentSelection()
+        if wasChoosingAccent { return }
         if ids.isEmpty { adoptAnchor() }
         let landings = touches.map { touch in
             let point = touch.location(in: self)
@@ -413,6 +447,9 @@ final class SharedKeyboardSurface: UIView {
             ids[ObjectIdentifier(touch)] = nextID
             apply(model.began(nextID, at: point, target: target))
         }
+        if case let (touch, _, .key(key))? = landings.last, let id = ids[ObjectIdentifier(touch)] {
+            armAccentHold(key, touch: id)
+        }
         currentClient?.trackpadFingers(ids.count)
         refreshCaps()
     }
@@ -420,23 +457,163 @@ final class SharedKeyboardSurface: UIView {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         let highlights = model.highlighted
         let primary = model.primary
-        apply(model.moved(locations(touches)))
+        let positions = locations(touches)
+        if let tray = accentTray, let id = tray.touch, let point = positions[id] {
+            if !tray.source.contains(point) { accentTray?.leftSource = true }
+            let choice = accentOption(at: point, in: tray)
+            for option in tray.options {
+                let selected = choice != nil && option.currentTitle == choice
+                option.backgroundColor = selected ? UIColor(Palette.accent) : UIColor(Palette.control)
+                option.setTitleColor(selected ? .black : UIColor(Palette.text), for: .normal)
+            }
+        }
+        apply(model.moved(positions))
         if highlights != model.highlighted || primary != model.primary { refreshCaps() }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        apply(model.ended(locations(touches)))
+        let positions = locations(touches)
+        if let tray = accentTray, let id = tray.touch, let point = positions[id] {
+            let choice = accentOption(at: point, in: tray)
+            if choice == nil, !tray.leftSource, tray.source.contains(point) {
+                accentTray?.touch = nil
+                tray.backdrop.isUserInteractionEnabled = true
+                tray.backdrop.accessibilityElementsHidden = false
+                tray.backdrop.accessibilityViewIsModal = true
+            } else {
+                clearAccentSelection()
+            }
+            apply(model.finishAccent(id, choosing: choice))
+        }
+        apply(model.ended(positions))
         for touch in touches { ids.removeValue(forKey: ObjectIdentifier(touch)) }
+        if ids.isEmpty && accentTray == nil { clearAccentSelection() }
         currentClient?.trackpadFingers(ids.count)
         refreshCaps()
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { cancelInput() }
 
+    // MARK: Accents
+
+    private var allowsAccents: Bool { active && practice == nil && currentClient != nil }
+
+    private func armAccentHold(_ key: String, touch: Int) {
+        guard allowsAccents, !SharedKeyboardGestures.accents(for: key, uppercase: false).isEmpty else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.allowsAccents, let window = self.window,
+                  let cap = self.buttons[.key(key)],
+                  let choices = self.model.beginAccent(touch) else { return }
+            self.presentAccentTray(choices, for: key, touch: touch, above: cap, in: window)
+        }
+        accentHold = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    private func presentAccentTray(_ choices: [String], for letter: String, touch: Int, above cap: CapButton, in window: UIWindow) {
+        let options = choices.map { choice -> UIButton in
+            let button = UIButton(type: .custom)
+            button.setTitle(choice, for: .normal)
+            button.setTitleColor(UIColor(Palette.text), for: .normal)
+            button.backgroundColor = UIColor(Palette.control)
+            button.titleLabel?.font = UIFontMetrics(forTextStyle: .title2)
+                .scaledFont(for: .systemFont(ofSize: 24, weight: .medium), maximumPointSize: 32)
+            button.titleLabel?.adjustsFontSizeToFitWidth = true
+            button.titleLabel?.minimumScaleFactor = 0.6
+            button.layer.cornerRadius = 8
+            button.accessibilityIdentifier = "shared-accent-" + choice
+            button.accessibilityLabel = "Type \(choice)"
+            button.addAction(UIAction { [weak self] _ in self?.tapAccent(choice) }, for: .primaryActionTriggered)
+            return button
+        }
+        let tray = UIStackView(arrangedSubviews: options)
+        tray.distribution = .fillEqually
+        tray.spacing = 2
+        tray.isLayoutMarginsRelativeArrangement = true
+        tray.layoutMargins = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+        tray.accessibilityIdentifier = "shared-keyboard-accents"
+        tray.backgroundColor = UIColor(Palette.panel)
+        tray.layer.cornerCurve = .continuous
+        tray.layer.cornerRadius = 12
+        tray.layer.borderColor = UIColor(Palette.barLabel).withAlphaComponent(0.35).cgColor
+        tray.layer.borderWidth = 1
+        tray.layer.shadowColor = UIColor.black.cgColor
+        tray.layer.shadowOpacity = 0.26
+        tray.layer.shadowRadius = 12
+        tray.layer.shadowOffset = CGSize(width: 0, height: 4)
+
+        let safe = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: 6, dy: 4)
+        let key = convert(cap.touchFrame, to: window)
+        let preferredWidth = CGFloat(choices.count) * 52 + 8
+        let width = min(safe.width, preferredWidth)
+        let height: CGFloat = 52
+        let x = min(max(key.midX - min(width, 52) / 2, safe.minX), safe.maxX - width)
+        let above = key.minY - height - 6
+        let y = above >= safe.minY ? above : min(key.maxY + 6, safe.maxY - height)
+        tray.frame = CGRect(x: x, y: y, width: width, height: height)
+        let backdrop = AccentBackdrop(frame: window.bounds)
+        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.accessibilityIdentifier = "shared-accent-backdrop"
+        backdrop.isAccessibilityElement = false
+        backdrop.accessibilityElementsHidden = true
+        backdrop.isUserInteractionEnabled = false
+        backdrop.addAction(UIAction { [weak self] _ in self?.clearAccentSelection() }, for: .touchUpInside)
+        backdrop.onDismiss = { [weak self] in self?.clearAccentSelection() }
+        backdrop.addSubview(tray)
+        window.addSubview(backdrop)
+        tray.layoutIfNeeded()
+        let uppercase = choices == SharedKeyboardGestures.accents(for: letter, uppercase: true)
+        accentTray = AccentTray(touch: touch, key: letter, uppercase: uppercase, source: cap.touchFrame,
+                                backdrop: backdrop, view: tray, options: options)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    private func accentOption(at point: CGPoint, in tray: AccentTray) -> String? {
+        let local = convert(point, to: tray.view)
+        return tray.options.first { $0.frame.contains(local) }?.currentTitle
+    }
+
+    private func tapAccent(_ choice: String) {
+        guard allowsAccents, let tray = accentTray, tray.touch == nil else { return }
+        clearAccentSelection()
+        apply(model.activateAccent(choice, for: tray.key, uppercase: tray.uppercase))
+        refreshCaps()
+    }
+
+    private func clearAccentSelection() {
+        accentHold?.cancel()
+        accentHold = nil
+        accentTray?.backdrop.removeFromSuperview()
+        accentTray = nil
+    }
+
+    private func refreshAccentActions() {
+        let shift: Bool? = allowsAccents && !model.primary.isDown && held.subtracting(.shift).isEmpty
+            ? held.contains(.shift) : nil
+        guard shift != accentActionShift else { return }
+        accentActionShift = shift
+        for (target, button) in buttons {
+            guard case .key(let key) = target else { continue }
+            let choices = shift.map { SharedKeyboardGestures.accents(for: key, uppercase: $0) } ?? []
+            button.accessibilityHint = choices.isEmpty ? nil : "Accent choices are available in Actions."
+            button.accessibilityCustomActions = choices.map { choice in
+                UIAccessibilityCustomAction(name: "Type \(choice)") { [weak self] _ in
+                    guard let self, self.allowsAccents else { return false }
+                    let events = self.model.activateAccent(choice, for: key)
+                    if !events.isEmpty { self.clearAccentSelection() }
+                    self.apply(events)
+                    self.refreshCaps()
+                    return !events.isEmpty
+                }
+            }
+        }
+    }
+
     private func apply(_ events: [Output]) {
         for event in events {
             switch event {
             case .key(let key): keyReleased(key)
+            case .accent(let text): send(.text(text))
             case .modifier(let usage, let down): modifier(usage, down: down)
             case .primary(let down): pointer(down ? .leftDown : .leftUp)
             case .dragDown:
